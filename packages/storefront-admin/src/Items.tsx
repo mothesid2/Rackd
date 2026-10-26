@@ -2,19 +2,20 @@ import { useMemo, useRef, useState } from 'react';
 import { messageFor, type StorefrontApi } from './api';
 import { sourceFor } from './inventory';
 import type { ItemInput, ItemStatus, Permissions, PosProduct, Settings, StorefrontItem } from './types';
-import { btnGhost, btnPrimary, Field, input, ListSkeleton, Modal, Notice, StatusChips, Tooltip, useResource, useToast } from './ui';
+import { btnGhost, btnPrimary, Field, input, ListSkeleton, Modal, Notice, StatusChips, Tooltip, useResource, useToast, useWriteGuard } from './ui';
 import { compressImage, CSV_TEMPLATE, csvToItemRows, money, moveItem } from './util';
 
-interface Props { api: StorefrontApi; location: string; perms: Permissions; settings: Settings | null; reloadSettings: () => void }
+interface Props { api: StorefrontApi; location: string; perms: Permissions; settings: Settings | null; reloadSettings: () => void; initialStatus?: ItemStatus }
 
 const EMPTY: ItemInput = { name: '', brand: '', flavor: '', size: '', price: 0, qty: null, category: '', image_url: '' };
 
-export function Items({ api, location, perms, settings }: Props) {
+export function Items({ api, location, perms, settings, initialStatus }: Props) {
   const toast = useToast();
+  const guard = useWriteGuard();
   const src = sourceFor(settings?.inventory_mode);
   const res = useResource(() => api.items(location), [location, settings?.inventory_mode]);
   const [q, setQ] = useState('');
-  const [statusF, setStatusF] = useState<'all' | ItemStatus>('all');
+  const [statusF, setStatusF] = useState<'all' | ItemStatus>(initialStatus ?? 'all');
   const [catF, setCatF] = useState('');
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [edit, setEdit] = useState<StorefrontItem | 'new' | null>(null);
@@ -32,6 +33,7 @@ export function Items({ api, location, perms, settings }: Props) {
 
   /** Optimistic: update the screen first, roll back (with a toast) if the server says no. */
   async function optimistic(apply: (l: StorefrontItem[]) => StorefrontItem[], call: () => Promise<unknown>) {
+    if (!guard()) return;
     const before = res.data;
     res.setData((p) => (p ? apply(p) : p));
     try { await call(); }
@@ -156,7 +158,9 @@ function ItemForm({ api, location, item, onClose, onSaved }: { api: StorefrontAp
     catch (e) { setErr(e instanceof Error && e.message === 'unsupported_image' ? 'Use a JPG, PNG or WebP photo.' : messageFor(e)); }
     finally { setBusy(false); }
   }
+  const guard = useWriteGuard();
   async function save() {
+    if (!guard()) return;
     const price = Number(priceText); const qty = qtyText.trim() === '' ? null : Number(qtyText);
     const input: ItemInput = { ...f, price, qty };
     if (!readOnlyPos) { const v = src.validate(input); if (v) return setErr(v); }

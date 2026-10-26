@@ -1,0 +1,14 @@
+{
+  "name": "Rackd Storefront Manager",
+  "shortName": "Rackd Manage",
+  "description": "Manage online orders and the items your customers can reserve.",
+  "themeColor": "#0c0d0f",
+  "backgroundColor": "#0c0d0f",
+  "startUrl": "/",
+  "scope": "/",
+  "orientation": "any",
+  "shortcuts": [
+    { "name": "Orders", "url": "/?tab=orders", "description": "Open the order board" },
+    { "name": "Sold-out toggles", "shortName": "Sold out", "url": "/?tab=items&filter=sold_out", "description": "Mark items sold out in one tap" }
+  ]
+}

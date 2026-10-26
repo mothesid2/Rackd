@@ -2,11 +2,11 @@
 // Shared service worker. Built per app by scripts/build-sw.mjs, which injects the precache manifest at self.__WB_MANIFEST
 // and the config (offline page, Supabase anon key) from the app's build.
 import { cleanupOutdatedCaches, matchPrecache, precacheAndRoute } from 'workbox-precaching';
-import { registerRoute, setCatchHandler } from 'workbox-routing';
+import { NavigationRoute, registerRoute } from 'workbox-routing';
 import { CACHE_NAMES, classify, isCacheable, MENU_MAX_AGE_SECONDS, STALE_HEADER } from './cachePolicy';
 
 declare const self: ServiceWorkerGlobalScope & { __WB_MANIFEST: Array<{ url: string; revision: string | null }> };
-declare const __RACKD_SW_CONFIG__: { offlineUrl: string; anonKey: string; appName: string; boardUrl: string };
+declare const __RACKD_SW_CONFIG__: { offlineUrl: string; anonKey: string; appName: string; boardUrl: string; shellUrl: string; shellPaths: string[] };
 
 const cfg = __RACKD_SW_CONFIG__;
 const FETCHED_AT = 'x-rackd-fetched-at';
@@ -59,14 +59,18 @@ registerRoute(({ request, url }) => request.method === 'GET' && classify(url.hre
   }
 });
 
-// Navigations: the precached shell when the network is down, never a blank page.
-setCatchHandler(async ({ request }) => {
-  if (request.mode === 'navigate') {
-    const page = await matchPrecache(cfg.offlineUrl);
-    if (page) return page;
+// Navigations: network first. Offline, a precached page wins, then the SPA shell for the app's own client-side routes
+// (shellPaths), then the offline page. Never a blank browser error page.
+const inShell = (path: string) => cfg.shellPaths.some((p) => path === p || path.startsWith(p.endsWith('/') ? p : `${p}/`));
+registerRoute(new NavigationRoute(async ({ request, url }) => {
+  try { return await fetch(request); }
+  catch {
+    const own = await matchPrecache(url.pathname);
+    if (own) return own;
+    if (cfg.shellUrl && inShell(url.pathname)) { const shell = await matchPrecache(cfg.shellUrl); if (shell) return shell; }
+    return (await matchPrecache(cfg.offlineUrl)) ?? Response.error();
   }
-  return Response.error();
-});
+}));
 
 self.addEventListener('message', (event) => {
   const data = event.data as { type?: string } | undefined;

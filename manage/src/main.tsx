@@ -2,24 +2,26 @@ import { createClient } from '@supabase/supabase-js';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createSupabaseApi } from '@sfm/api';
+import { Board } from '@sfm/Board';
 import { StorefrontManager } from '@sfm/StorefrontManager';
 import type { LocationRef } from '@sfm/types';
 import { btnGhost, btnPrimary, Field, input, ListSkeleton, Notice } from '@sfm/ui';
+import { clearAllCaches, OfflineBanner, registerServiceWorker, UpdateToast } from '@rackd/pwa';
 
-interface Config { supabaseUrl: string; anonKey: string; kickUrl?: string }
+interface Config { supabaseUrl: string; anonKey: string; kickUrl?: string; vapidPublicKey?: string }
 const cfg = (window as unknown as { MANAGE_CONFIG?: Config }).MANAGE_CONFIG;
 
 const IDLE_MS = 5 * 60 * 1000;
 const KEY_STORE = 'rackd.manage.business_key';
 const SESSION = 'rackd.manage.session';
 
-interface Session { token: string; expires_at: string; tenantId: string; name: string; username: string; businessKey: string }
+interface Session { token: string; expires_at: string; tenantId: string; employeeUid: string; name: string; username: string; businessKey: string }
 
 const read = (k: string, s: Storage) => { try { return s.getItem(k); } catch { return null; } };
 const write = (k: string, v: string | null, s: Storage) => { try { if (v == null) s.removeItem(k); else s.setItem(k, v); } catch { /* storage blocked */ } };
 
-function tenantOf(token: string): string {
-  try { return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).tenant_id as string; } catch { return ''; }
+function claimsOf(token: string): { tenant_id?: string; employee_uid?: string } {
+  try { return JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))); } catch { return {}; }
 }
 
 async function login(businessKey: string, username: string, password: string): Promise<Session> {
@@ -33,7 +35,8 @@ async function login(businessKey: string, username: string, password: string): P
   } catch { throw new Error('Could not reach the server. Check your connection.'); }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(typeof j.error === 'string' ? j.error : 'Sign-in failed.');
-  return { token: j.token, expires_at: j.expires_at, tenantId: tenantOf(j.token), name: j.name, username, businessKey };
+  const c = claimsOf(j.token);
+  return { token: j.token, expires_at: j.expires_at, tenantId: c.tenant_id ?? '', employeeUid: c.employee_uid ?? '', name: j.name, username, businessKey };
 }
 
 function LoginForm({ onSession, lockedFor }: { onSession: (s: Session) => void; lockedFor?: Session }) {
@@ -61,7 +64,7 @@ function LoginForm({ onSession, lockedFor }: { onSession: (s: Session) => void; 
         <Field label="Password">{(id) => <input id={id} className={input} type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="current-password" required autoFocus={!!lockedFor} />}</Field>
         {err && <Notice tone="error">{err}</Notice>}
         <button className={btnPrimary} disabled={busy}>{busy ? 'Signing in…' : lockedFor ? 'Unlock' : 'Sign in'}</button>
-        {lockedFor && <button type="button" className={btnGhost} onClick={() => { write(SESSION, null, sessionStorage); location.reload(); }}>Sign out</button>}
+        {lockedFor && <button type="button" className={btnGhost} onClick={() => { write(SESSION, null, sessionStorage); void clearAllCaches().finally(() => location.reload()); }}>Sign out</button>}
       </form>
     </main>
   );
@@ -74,6 +77,9 @@ function App() {
     try { const s = JSON.parse(raw) as Session; return Date.parse(s.expires_at) > Date.now() ? s : null; } catch { return null; }
   });
   const [locked, setLocked] = useState(false);
+  const [path, setPath] = useState(window.location.pathname);
+  const onBoard = path === '/board' || path.startsWith('/board/');
+  const qs = new URLSearchParams(window.location.search);
   const [locations, setLocations] = useState<LocationRef[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const tokenRef = useRef<string | null>(session?.token ?? null);
@@ -86,11 +92,12 @@ function App() {
       auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
       accessToken: async () => tokenRef.current,
     });
-    return { sb, api: createSupabaseApi(sb, { kickUrl: cfg.kickUrl, tenantId: session.tenantId }) };
+    return { sb, api: createSupabaseApi(sb, { kickUrl: cfg.kickUrl, tenantId: session.tenantId, employeeUid: session.employeeUid }) };
   }, [session?.tenantId]); // eslint-disable-line react-hooks/exhaustive-deps
   const [bundle, setBundle] = useState<ReturnType<typeof sessionApi>>(null);
   useEffect(() => { setBundle(sessionApi()); }, [sessionApi]);
 
+  const endSession = () => { write(SESSION, null, sessionStorage); setSession(null); setLocations(null); void clearAllCaches(); };
   const onSession = (s: Session) => { write(SESSION, JSON.stringify(s), sessionStorage); setSession(s); setLocked(false); };
 
   useEffect(() => {
@@ -115,25 +122,33 @@ function App() {
   useEffect(() => {
     if (!session) return;
     const ms = Date.parse(session.expires_at) - Date.now();
-    const t = window.setTimeout(() => { write(SESSION, null, sessionStorage); setSession(null); }, Math.max(0, ms));
+    const t = window.setTimeout(() => { write(SESSION, null, sessionStorage); setSession(null); void clearAllCaches(); }, Math.max(0, ms));
     return () => clearTimeout(t);
   }, [session]);
 
   if (!cfg) return <Notice tone="error">This site is not configured (missing config.js).</Notice>;
-  if (!session) return <LoginForm onSession={onSession} />;
+  if (!session) return <><OfflineBanner /><UpdateToast /><LoginForm onSession={onSession} /></>;
   return (
     <>
-      <div className="flex justify-end gap-2 mb-2 text-sm text-smoke items-center">
+      <OfflineBanner />
+      <UpdateToast />
+      <div className={`flex justify-end gap-2 mb-2 text-sm text-smoke items-center ${onBoard ? 'hidden' : ''}`}>
         <span>{session.name}</span>
+        <button className={btnGhost} onClick={() => { history.pushState(null, '', '/board/'); setPath('/board/'); }}>Order board</button>
         <button className={btnGhost} onClick={() => setLocked(true)}>Lock</button>
-        <button className={btnGhost} onClick={() => { write(SESSION, null, sessionStorage); setSession(null); setLocations(null); }}>Sign out</button>
+        <button className={btnGhost} onClick={endSession}>Sign out</button>
       </div>
-      {error ? <Notice tone="error">{error}</Notice> : !locations || !bundle ? <ListSkeleton rows={3} /> : (
-        <StorefrontManager api={bundle.api} mode="location" locations={locations} />
+      {error ? <Notice tone="error">{error}</Notice> : !locations || !bundle ? <ListSkeleton rows={3} /> : onBoard ? (
+        <Board api={bundle.api} locations={locations} onLeave={() => { history.pushState(null, '', '/'); setPath('/'); }} />
+      ) : (
+        <StorefrontManager api={bundle.api} mode="location" locations={locations} vapidPublicKey={cfg.vapidPublicKey}
+          initialTab={qs.get('tab') ?? undefined} initialItemStatus={(['available', 'sold_out', 'hidden'] as const).find((s) => s === qs.get('filter'))} />
       )}
       {locked && <div className="fixed inset-0 z-[10000] bg-char"><LoginForm lockedFor={session} onSession={onSession} /></div>}
     </>
   );
 }
+
+if (window.location.protocol === 'https:' || window.location.hostname === 'localhost') registerServiceWorker('/sw.js', '/');
 
 createRoot(document.getElementById('root')!).render(<App />);

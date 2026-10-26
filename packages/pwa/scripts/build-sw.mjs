@@ -19,6 +19,8 @@ const config = {
   anonKey: one('--anon-key', process.env.SUPABASE_ANON_KEY ?? ''),
   appName: one('--app-name', 'Rackd'),
   boardUrl: one('--board-url', '/'),
+  shellUrl: one('--shell-url', ''),                 // SPA shell served for the app's own routes when offline
+  shellPaths: args.flatMap((a, i) => (a === '--shell-path' ? [args[i + 1]] : [])),
 };
 const globs = many('--glob');
 const ignores = many('--ignore');

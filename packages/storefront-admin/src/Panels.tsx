@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
+import { PushOptIn } from '@rackd/pwa';
 import { messageFor, type StorefrontApi } from './api';
 import { PERMISSION_KEYS, type BusinessDefaults, type Permissions, type Settings } from './types';
-import { btnGhost, btnPrimary, Card, Field, input, ListSkeleton, Notice, Switch, Tooltip, useResource, useToast } from './ui';
+import { btnGhost, btnPrimary, Card, Field, input, ListSkeleton, Notice, Switch, Tooltip, useResource, useToast, useWriteGuard } from './ui';
 import { money, toCsv } from './util';
 
 interface Base { api: StorefrontApi; location: string; perms: Permissions }
@@ -16,6 +17,7 @@ function download(name: string, rows: unknown[][]) {
 // ------------------------------------------------------------------ Dashboard
 export function DashboardPanel({ api, location, perms, onGo }: Base & { onGo: (tab: string) => void }) {
   const toast = useToast();
+  const guard = useWriteGuard();
   const res = useResource(() => api.dashboard(location), [location]);
   const [busy, setBusy] = useState(false);
   if (res.loading && !res.data) return <ListSkeleton rows={3} />;
@@ -23,6 +25,7 @@ export function DashboardPanel({ api, location, perms, onGo }: Base & { onGo: (t
   if (!d) return <Notice tone="error">{res.error ?? 'Could not load the dashboard.'}</Notice>;
   const can = perms.settings_edit || perms.orders_manage;
   async function toggle(paused: boolean) {
+    if (!guard()) return;
     setBusy(true);
     res.setData((p) => (p ? { ...p, paused } : p));
     try { await api.setPaused(location, paused); toast(paused ? 'Online orders paused.' : 'Online orders are back on.'); }
@@ -57,8 +60,9 @@ export function DashboardPanel({ api, location, perms, onGo }: Base & { onGo: (t
 }
 
 // ------------------------------------------------------------------ Settings
-export function SettingsPanel({ api, location, perms, settings, reloadSettings }: Base & { settings: Settings | null; reloadSettings: () => void }) {
+export function SettingsPanel({ api, location, perms, settings, reloadSettings, vapidPublicKey }: Base & { settings: Settings | null; reloadSettings: () => void; vapidPublicKey?: string }) {
   const toast = useToast();
+  const guard = useWriteGuard();
   const [f, setF] = useState<Settings | null>(settings);
   const [busy, setBusy] = useState(false);
   useEffect(() => setF(settings), [settings]);
@@ -69,7 +73,7 @@ export function SettingsPanel({ api, location, perms, settings, reloadSettings }
     <Field label={label} hint={hint}>{(id) => <input id={id} className={input} inputMode="numeric" disabled={!can} value={f[key] ?? ''} onChange={(e) => set({ [key]: e.target.value === '' ? null : Number(e.target.value) } as Partial<Settings>)} />}</Field>
   );
   async function save() {
-    if (!f) return;
+    if (!f || !guard()) return;
     setBusy(true);
     try {
       await api.saveSettings(location, {
@@ -114,6 +118,14 @@ export function SettingsPanel({ api, location, perms, settings, reloadSettings }
             <Switch checked={!!f[k]} onChange={(v) => set({ [k]: v } as Partial<Settings>)} disabled={!can || (k === 'require_id_at_pickup' && !f.require_id_at_pickup && false)} label={label} /></label>
         ))}
       </Card>
+      {vapidPublicKey && perms.orders_manage && (
+        <Card className="grid gap-3">
+          <h3 className="font-display font-bold text-lg">Notifications on this device</h3>
+          <PushOptIn vapidPublicKey={vapidPublicKey} label="Turn on order alerts"
+            why="Get an alert on this device the moment a customer reserves something, even when this page is closed. We only send the customer’s first name and how many items."
+            save={(sub) => api.pushSave(sub, location)} remove={(ep) => api.pushRemove(ep)} />
+        </Card>
+      )}
       <div className="flex justify-end"><button className={btnPrimary} disabled={!can || busy} onClick={save}>{busy ? 'Saving…' : 'Save settings'}</button></div>
     </div>
   );

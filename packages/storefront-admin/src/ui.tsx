@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { OFFLINE_WRITE_MESSAGE, useOnline } from '@rackd/pwa';
 import { messageFor } from './api';
 
 // ------------------------------------------------------------------ data loading
@@ -51,6 +52,14 @@ export function ToastHost({ children, onToast }: { children: ReactNode; onToast?
       </div>
     </ToastCtx.Provider>
   );
+}
+
+// ------------------------------------------------------------------ offline write guard
+/** v1 has no offline writes. Call guard() before any change: it returns false (and says why) when the device is offline. */
+export function useWriteGuard(): () => boolean {
+  const online = useOnline();
+  const toast = useToast();
+  return useCallback(() => { if (online) return true; toast(OFFLINE_WRITE_MESSAGE, 'error'); return false; }, [online, toast]);
 }
 
 // ------------------------------------------------------------------ primitives

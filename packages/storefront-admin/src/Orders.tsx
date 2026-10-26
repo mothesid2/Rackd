@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { messageFor, type StorefrontApi } from './api';
 import { isRestrictedCategory } from './inventory';
 import type { Permissions, Reservation } from './types';
-import { btnGhost, btnPrimary, Field, input, ListSkeleton, Modal, Notice, Switch, Tooltip, useResource, useToast } from './ui';
+import { btnGhost, btnPrimary, Field, input, ListSkeleton, Modal, Notice, Switch, Tooltip, useResource, useToast, useWriteGuard } from './ui';
+import { beep } from './alerts';
 import { holdLabel, money, shortName } from './util';
 
 interface Props { api: StorefrontApi; location: string; perms: Permissions }
@@ -12,20 +13,9 @@ const COLS: { key: 'new' | 'ready' | 'done'; title: string }[] = [
 ];
 const colOf = (r: Reservation) => (r.status === 'new' || r.status === 'confirmed' ? (r.status === 'new' ? 'new' : 'new') : r.status === 'ready' ? 'ready' : 'done');
 
-/** Short two-tone beep via WebAudio. Only runs after the user taps "Enable alerts" (browser autoplay rules). */
-function beep(ctx: AudioContext | null) {
-  if (!ctx) return;
-  const t = ctx.currentTime;
-  [880, 660].forEach((f, n) => {
-    const o = ctx.createOscillator(); const g = ctx.createGain();
-    o.frequency.value = f; o.connect(g); g.connect(ctx.destination);
-    g.gain.setValueAtTime(0.0001, t + n * 0.25); g.gain.exponentialRampToValueAtTime(0.3, t + n * 0.25 + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + n * 0.25 + 0.22);
-    o.start(t + n * 0.25); o.stop(t + n * 0.25 + 0.24);
-  });
-}
-
 export function Orders({ api, location, perms }: Props) {
   const toast = useToast();
+  const guard = useWriteGuard();
   const res = useResource(() => api.reservations(location), [location]);
   const [alerts, setAlerts] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
@@ -59,11 +49,12 @@ export function Orders({ api, location, perms }: Props) {
   };
 
   const act = useCallback(async (id: string, fn: () => Promise<void>, ok?: string) => {
+    if (!guard()) return;
     setBusy(id);
     try { await fn(); if (ok) toast(ok); await reload(); }
     catch (e) { toast(messageFor(e), 'error'); await reload(); }
     finally { setBusy(null); }
-  }, [reload, toast]);
+  }, [reload, toast, guard]);
 
   if (res.loading && !res.data) return <ListSkeleton />;
   const list = res.data ?? [];
@@ -160,7 +151,7 @@ function OrderCard({ r, can, why, busy, onConfirm, onReady, onPickup, onNoShow, 
   );
 }
 
-function IdCheck({ r, onClose, onConfirm }: { r: Reservation; onClose: () => void; onConfirm: () => void }) {
+export function IdCheck({ r, onClose, onConfirm }: { r: Reservation; onClose: () => void; onConfirm: () => void }) {
   const [ok, setOk] = useState(false);
   return (
     <Modal open title={`Pickup ${r.code}`} onClose={onClose}>
@@ -173,7 +164,7 @@ function IdCheck({ r, onClose, onConfirm }: { r: Reservation; onClose: () => voi
   );
 }
 
-function CancelDialog({ r, onClose, onConfirm }: { r: Reservation; onClose: () => void; onConfirm: (reason: string) => void }) {
+export function CancelDialog({ r, onClose, onConfirm }: { r: Reservation; onClose: () => void; onConfirm: (reason: string) => void }) {
   const [reason, setReason] = useState('');
   const presets = ['Out of stock', 'Customer asked to cancel', 'Could not reach customer', 'Closed early'];
   return (

@@ -37,6 +37,9 @@ export interface StorefrontApi {
   payRegister(id: string): Promise<void>;
   itemUnavailable(id: string, line: string, replacementItem?: string, qty?: number): Promise<void>;
   kick(): Promise<void>;
+  /** Web Push: register this device for new-order alerts (staff only; tied to the signed-in employee). */
+  pushSave(sub: { endpoint: string; keys: { p256dh: string; auth: string } }, locationId: string | null): Promise<void>;
+  pushRemove(endpoint: string): Promise<void>;
 
   dashboard(location: string): Promise<Dashboard>;
   report(location: string | null, from: string, to: string): Promise<Report>;
@@ -99,6 +102,8 @@ export interface SupabaseApiOptions {
   /** Pages Function that drains the notification outbox right after a change (best effort). */
   kickUrl?: string;
   tenantId?: string;
+  /** The signed-in employee's uid (from the session token). Push rows are bound to it; owner tokens have none. */
+  employeeUid?: string;
 }
 
 export function createSupabaseApi(sb: SupabaseClient, opts: SupabaseApiOptions = {}): StorefrontApi {
@@ -190,6 +195,14 @@ export function createSupabaseApi(sb: SupabaseClient, opts: SupabaseApiOptions =
       await rpc('sf_reservation_item_unavailable', { p_id: id, p_line: line, p_replacement: replacement ?? null, p_replacement_qty: qty ?? null }); await kick();
     },
     kick,
+    async pushSave(sub, locationId) {
+      if (!opts.tenantId || !opts.employeeUid) throw new ApiError('forbidden');
+      ok(await sb.from('push_subscriptions').upsert({
+        tenant_id: opts.tenantId, user_id: opts.employeeUid, location_id: locationId, audience: 'staff', endpoint: sub.endpoint,
+        p256dh: sub.keys.p256dh, auth: sub.keys.auth, user_agent: (typeof navigator !== 'undefined' ? navigator.userAgent : '').slice(0, 300), last_seen: new Date().toISOString(),
+      }, { onConflict: 'endpoint' }));
+    },
+    async pushRemove(endpoint) { ok(await sb.from('push_subscriptions').delete().eq('endpoint', endpoint)); },
 
     async dashboard(location) { const d = await rpc<Row>('sf_dashboard', { p_location: location }); return { ...(d as Dashboard), sales_7d: Number(d.sales_7d), fees_7d: Number(d.fees_7d), no_show_rate_30d: Number(d.no_show_rate_30d) }; },
     async report(location, from, to) {

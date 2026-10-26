@@ -30,6 +30,12 @@
       ],
       "@supabase/supabase-js": [
         "../packages/storefront-admin/node_modules/@supabase/supabase-js"
+      ],
+      "@rackd/platform": [
+        "../packages/platform/src/index.ts"
+      ],
+      "@rackd/pwa": [
+        "../packages/pwa/src/index.tsx"
       ]
     }
   },

@@ -98,10 +98,10 @@ describe('wake lock', () => {
 });
 
 describe('clearAllCaches', () => {
-  it('deletes every Cache Storage entry', async () => {
+  it('deletes every runtime cache but keeps the public precache', async () => {
     const del = vi.fn(async () => true);
-    (globalThis as any).caches = { keys: async () => ['a', 'b'], delete: del };
+    (globalThis as any).caches = { keys: async () => ['rackd-menu-v1', 'rackd-snapshots-v1', 'workbox-precache-v2-https://x/', 'anything-else'], delete: del };
     await clearAllCaches();
-    expect(del).toHaveBeenCalledTimes(2);
+    expect(del.mock.calls.map((c: any[]) => c[0]).sort()).toEqual(['anything-else', 'rackd-menu-v1', 'rackd-snapshots-v1']);
   });
 });

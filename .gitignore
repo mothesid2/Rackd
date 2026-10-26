@@ -34,3 +34,5 @@ handoff.md
 # Storefront Manager bundle copies (built from packages/storefront-admin by scripts/sync-storefront-bundle.js)
 owner-console/renderer/vendor/
 manager-portal/renderer/vendor/
+manage/test-results/
+manage/playwright-report/

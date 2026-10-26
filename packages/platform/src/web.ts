@@ -187,10 +187,13 @@ export const push: PushAdapter = {
 };
 
 // ---------------------------------------------------------------- caches (logout hygiene)
-/** Empties Cache Storage and tells the worker to forget its runtime caches. Called on logout and token expiry. */
+/**
+ * Logout / token expiry: deletes every cache except the Workbox precache, which holds only the public app shell (static files
+ * identical for every visitor), so the app still opens offline after signing out. Also tells the worker to drop its runtime caches.
+ */
 export async function clearAllCaches(): Promise<void> {
   try { serviceWorker.post({ type: 'CLEAR_ALL' }); } catch { /* ignore */ }
-  try { if (typeof caches !== 'undefined') await Promise.all((await caches.keys()).map((k) => caches.delete(k))); } catch { /* ignore */ }
+  try { if (typeof caches !== 'undefined') await Promise.all((await caches.keys()).filter((k) => !/precache/i.test(k)).map((k) => caches.delete(k))); } catch { /* ignore */ }
 }
 
 export const webPlatform: Platform = { push, storage, haptics, share, wakeLock, install, serviceWorker, network };

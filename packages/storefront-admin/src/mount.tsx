@@ -19,6 +19,10 @@ export interface MountOptions {
   /** Lets the host refresh an expiring token; called by supabase-js before each request. */
   getToken?: () => string | null | Promise<string | null>;
   tenantId?: string;
+  employeeUid?: string;
+  vapidPublicKey?: string;
+  initialTab?: string;
+  initialItemStatus?: 'available' | 'sold_out' | 'hidden';
   kickUrl?: string;
   onToast?: (text: string, tone: 'ok' | 'error') => void;
 }
@@ -33,13 +37,14 @@ export function mount(el: HTMLElement, o: MountOptions): MountHandle {
       auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
       accessToken: async () => (o.getToken ? await o.getToken() : o.token ?? null),
     });
-    api = createSupabaseApi(sb, { kickUrl: o.kickUrl, tenantId: o.tenantId });
+    api = createSupabaseApi(sb, { kickUrl: o.kickUrl, tenantId: o.tenantId, employeeUid: o.employeeUid });
   }
   const root: Root = createRoot(el);
-  root.render(<StorefrontManager api={api} mode={o.mode} locations={o.locations} initialLocation={o.initialLocation} onToast={o.onToast} />);
+  root.render(<StorefrontManager api={api} mode={o.mode} locations={o.locations} initialLocation={o.initialLocation} onToast={o.onToast} vapidPublicKey={o.vapidPublicKey} initialTab={o.initialTab} initialItemStatus={o.initialItemStatus} />);
   return { unmount: () => root.unmount() };
 }
 
 export { StorefrontManager, createSupabaseApi };
+export { Board } from './Board';
 export * from './payments';
 export type { StorefrontApi } from './api';

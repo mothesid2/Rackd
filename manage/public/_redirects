@@ -1,0 +1,3 @@
+# SPA: /board and any deep link serve the app shell. Real files (assets, sw.js, manifest, icons, offline) win over these rules.
+/board/*  /index.html  200
+/board    /index.html  200
