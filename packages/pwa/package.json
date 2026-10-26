@@ -5,7 +5,12 @@
   "description": "Shared PWA tooling: manifest + icon generation, Workbox service worker, cache policy, update/install/offline UI.",
   "type": "module",
   "main": "src/index.tsx",
-  "scripts": { "typecheck": "tsc --noEmit", "test": "vitest run" },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "vapid": "node scripts/vapid.mjs",
+    "icons": "node scripts/generate-icons.mjs"
+  },
   "dependencies": {
     "@rackd/platform": "file:../platform",
     "workbox-build": "^7.3.0",

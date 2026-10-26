@@ -66,7 +66,7 @@ describe('email templates', () => {
 describe('processOutbox', () => {
   it('sends shop and customer rows to the right recipients and marks each done', async () => {
     claimed = [{ id: 1, kind: 'new_reservation', audience: 'shop', payload: payload() }, { id: 2, kind: 'ready', audience: 'customer', payload: payload() }];
-    expect(await processOutbox(env)).toEqual({ claimed: 2, sent: 2, skipped: 0, failed: 0 });
+    expect(await processOutbox(env)).toEqual({ claimed: 2, sent: 2, skipped: 0, failed: 0, pushed: 0 });
     expect(emails.map((e) => e.to)).toEqual(['shop@t1.dev', 'cora@test.dev']);
     expect(done).toEqual([{ p_id: 1, p_ok: true }, { p_id: 2, p_ok: true }]);
   });
@@ -87,7 +87,7 @@ describe('processOutbox', () => {
     expect(done).toEqual([{ p_id: 7, p_ok: false, p_error: 'provider_error' }]);
   });
   it('does nothing when the outbox is empty', async () => {
-    expect(await processOutbox(env)).toEqual({ claimed: 0, sent: 0, skipped: 0, failed: 0 });
+    expect(await processOutbox(env)).toEqual({ claimed: 0, sent: 0, skipped: 0, failed: 0, pushed: 0 });
   });
 });
 

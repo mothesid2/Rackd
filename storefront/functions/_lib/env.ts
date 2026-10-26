@@ -23,6 +23,12 @@ export interface Env {
   CRON_SECRET?: string;
   /** Where shop notification emails link to. Defaults to https://manage.r4ckd.net. */
   MANAGE_BASE_URL?: string;
+  /** Web Push (VAPID). Keys are base64url; the private key is the raw 32-byte scalar. Generate with `npm run vapid`. */
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  VAPID_SUBJECT?: string;
+  /** false = no push is ever sent; staff notifications stay email-only. */
+  PUSH_ENABLED?: string;
   /** DEV ONLY: returns the email verification code in the create/send-code response. Ignored when STRIPE_LIVE_ENABLED=true. */
   DEV_RETURN_EMAIL_CODE?: string;
 }
@@ -34,6 +40,8 @@ export interface Flags {
   processorConnected: boolean;
   /** false = Twilio is never called. */
   smsEnabled: boolean;
+  /** false = Web Push is never sent. */
+  pushEnabled: boolean;
 }
 
 /** Only the exact string "true" (any case, trimmed) enables a flag. Anything else, including unset, is off. */
@@ -46,6 +54,7 @@ export function flags(env: Partial<Env>): Flags {
     stripeLive: on(env.STRIPE_LIVE_ENABLED),
     processorConnected: on(env.PAYMENT_PROCESSOR_CONNECTED),
     smsEnabled: on(env.SMS_ENABLED),
+    pushEnabled: on(env.PUSH_ENABLED),
   };
 }
 

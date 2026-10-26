@@ -5,12 +5,12 @@ import { clientIp, hashIp, looksLikeToken, randomToken, sha256Hex, timingSafeEqu
 
 describe('flags', () => {
   it('default to false when unset', () => {
-    expect(flags({})).toEqual({ stripeLive: false, processorConnected: false, smsEnabled: false });
+    expect(flags({})).toEqual({ stripeLive: false, processorConnected: false, smsEnabled: false, pushEnabled: false });
   });
   it('only the exact string "true" enables a flag', () => {
     for (const v of ['1', 'yes', 'on', 'TRUE1', 'false', '', ' ', 'truee']) {
       expect(flags({ STRIPE_LIVE_ENABLED: v, SMS_ENABLED: v, PAYMENT_PROCESSOR_CONNECTED: v })).toEqual({
-        stripeLive: false, processorConnected: false, smsEnabled: false,
+        stripeLive: false, processorConnected: false, smsEnabled: false, pushEnabled: false,
       });
     }
     expect(flags({ STRIPE_LIVE_ENABLED: ' True ' }).stripeLive).toBe(true);
@@ -18,7 +18,7 @@ describe('flags', () => {
     expect(flags({ PAYMENT_PROCESSOR_CONNECTED: 'TRUE' }).processorConnected).toBe(true);
   });
   it('flags are independent', () => {
-    expect(flags({ SMS_ENABLED: 'true' })).toEqual({ stripeLive: false, processorConnected: false, smsEnabled: true });
+    expect(flags({ SMS_ENABLED: 'true' })).toEqual({ stripeLive: false, processorConnected: false, smsEnabled: true, pushEnabled: false });
   });
 });
 

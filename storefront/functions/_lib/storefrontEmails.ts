@@ -46,6 +46,8 @@ export interface OutboxPayload {
   notify_email: boolean;
   customer_email: string | null;
   shop_email: string | null;
+  /** Present when claimed from the database; used to look up push subscriptions. */
+  reservation_id?: string;
 }
 
 function itemsTable(r: ReservationPayload): string {
