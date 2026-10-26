@@ -1,0 +1,26 @@
+{
+  "name": "@rackd/pwa",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shared PWA tooling: manifest + icon generation, Workbox service worker, cache policy, update/install/offline UI.",
+  "type": "module",
+  "main": "src/index.tsx",
+  "scripts": { "typecheck": "tsc --noEmit", "test": "vitest run" },
+  "dependencies": {
+    "@rackd/platform": "file:../platform",
+    "workbox-build": "^7.3.0",
+    "workbox-core": "^7.3.0",
+    "workbox-expiration": "^7.3.0",
+    "workbox-precaching": "^7.3.0",
+    "workbox-routing": "^7.3.0",
+    "workbox-strategies": "^7.3.0"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.3",
+    "esbuild": "^0.25.0",
+    "react": "^18.3.1",
+    "sharp": "^0.33.5",
+    "typescript": "^5.5.4",
+    "vitest": "^4.1.0"
+  }
+}

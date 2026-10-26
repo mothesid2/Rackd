@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "lib": ["esnext", "webworker"], "jsx": "react-jsx" },
+  "include": ["src/sw.ts", "src/cachePolicy.ts"],
+  "exclude": []
+}

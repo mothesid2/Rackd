@@ -1,0 +1,10 @@
+{
+  "name": "@rackd/platform",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Platform adapters. The only place browser APIs (service worker, Notification, Wake Lock, ...) are touched.",
+  "type": "module",
+  "main": "src/index.ts",
+  "scripts": { "typecheck": "tsc --noEmit", "test": "vitest run" },
+  "devDependencies": { "typescript": "^5.5.4", "vitest": "^4.1.0", "jsdom": "^26.0.0" }
+}
