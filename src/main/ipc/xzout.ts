@@ -635,7 +635,12 @@ export function registerXZOutHandlers(): void {
       
       const startTs = start === currentBusinessDate(db) ? currentBusinessDayWindow(db).start : businessDayBounds(start, db).start;
       const { end: endTs } = businessDayBounds(end, db);
-      const { data, error } = await supabase.rpc('location_period_report_window', { p_start: startTs, p_end: endTs });
+      // A range starting today must match the X report, Z report and automatic print, which all clamp to the
+      // last Z across every register (location_report_core_window). Older ranges must not be clamped.
+      const startsToday = start === currentBusinessDate(db);
+      const { data, error } = startsToday
+        ? await supabase.rpc('location_report_core_window', { p_tenant: getTenantId(db), p_location: getLocationId(db), p_start: startTs, p_end: endTs })
+        : await supabase.rpc('location_period_report_window', { p_start: startTs, p_end: endTs });
       if (error) return { success: false, error: error.message };
 
       return {
