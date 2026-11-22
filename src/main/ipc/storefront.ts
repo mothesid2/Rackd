@@ -3,7 +3,7 @@ import { getSupabase } from '../supabase/client';
 import { getDb } from '../db/schema';
 import { getCurrentSession } from './auth';
 import { getEmployee } from '../permissions';
-import { enqueueStockMovement } from '../supabase/sync';
+import { enqueueStockMovement, enqueueInventorySnapshot } from '../supabase/sync';
 import { nowCT } from '../utils/time';
 
 
@@ -40,6 +40,7 @@ function recordOnlinePickupLocally(order: OnlineOrderRow, items: OnlineItemRow[]
       if (prod?.id) {
         db.prepare('UPDATE products SET stock_qty = MAX(0, stock_qty - ?), updated_at = ? WHERE id = ?').run(it.qty, nowCT(), prod.id);
         enqueueStockMovement(prod.id, -it.qty, 'sale', db); 
+        enqueueInventorySnapshot(prod.id, 'sale', db);
       }
     }
   })();

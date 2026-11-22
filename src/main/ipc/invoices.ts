@@ -3,6 +3,7 @@ import { getDb } from '../db/schema';
 import { getCurrentSession } from './auth';
 import { nowCT, todayCT } from '../utils/time';
 import { assertWritable } from '../supabase/licenseCheck';
+import { enqueueInventorySnapshot, enqueueStockMovement } from '../supabase/sync';
 
 interface InvoiceItem {
   product_id: number;
@@ -140,6 +141,9 @@ export function registerInvoiceHandlers(): void {
             SET stock_qty = stock_qty + ?, cost = ?, updated_at = ?
             WHERE id = ?
           `).run(item.qty_received, item.unit_cost, nowCT(), item.product_id);
+          // Received stock must reach the other registers: record the movement and refresh the cloud snapshot.
+          enqueueStockMovement(item.product_id, item.qty_received, 'receive', db);
+          enqueueInventorySnapshot(item.product_id, 'manual', db);
         }
 
         return invoiceId;

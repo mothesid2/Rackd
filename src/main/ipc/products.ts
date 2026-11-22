@@ -217,11 +217,20 @@ export function registerProductHandlers(): void {
         if (fields.includes('stock_qty')) {
           prevStock = (db.prepare('SELECT stock_qty FROM products WHERE id = ?').get(id) as { stock_qty: number } | undefined)?.stock_qty ?? null;
         }
+        const prevBarcode = fields.includes('barcode')
+          ? ((db.prepare('SELECT barcode FROM products WHERE id = ?').get(id) as { barcode: string | null } | undefined)?.barcode ?? null)
+          : null;
         db.prepare(`UPDATE products SET ${sets}, updated_at = ? WHERE id = ?`).run(...vals, nowCT(), id);
         
         
         enqueueInventorySnapshot(id, 'manual', db);
-        if (prevStock != null) {
+        const newBarcode = fields.includes('barcode') ? ((data.barcode as string | null) || null) : null;
+        if (newBarcode && newBarcode !== prevBarcode) {
+          // Barcode rotated (e.g. a new lottery pack): the stock ledger is keyed by barcode, so carry the full
+          // current count onto the new barcode instead of leaving it at zero.
+          const cur = (db.prepare('SELECT stock_qty FROM products WHERE id = ?').get(id) as { stock_qty: number } | undefined)?.stock_qty ?? 0;
+          if (cur) enqueueStockMovement(id, cur, 'manual', db);
+        } else if (prevStock != null) {
           const delta = Number(data.stock_qty) - prevStock;
           if (delta) enqueueStockMovement(id, delta, 'manual', db);
         }
@@ -401,9 +410,14 @@ export function registerProductHandlers(): void {
       const headers = lines[0].split(',').map((h) => h.trim().toLowerCase());
       let imported = 0;
 
+      // Upsert (not INSERT OR REPLACE): REPLACE deletes the row and re-inserts it under a new id, orphaning its sales history.
       const insert = db.prepare(`
-        INSERT OR REPLACE INTO products (barcode, name, category, vendor, price, cost, stock_qty, low_stock_threshold, age_restricted)
+        INSERT INTO products (barcode, name, category, vendor, price, cost, stock_qty, low_stock_threshold, age_restricted)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(barcode) DO UPDATE SET
+          name = excluded.name, category = excluded.category, vendor = excluded.vendor, price = excluded.price,
+          cost = excluded.cost, stock_qty = excluded.stock_qty, low_stock_threshold = excluded.low_stock_threshold,
+          age_restricted = excluded.age_restricted, updated_at = datetime('now')
       `);
 
       const truthy = (v: string) => /^(1|y|yes|true|t)$/i.test(v.trim());
@@ -411,8 +425,10 @@ export function registerProductHandlers(): void {
       const insertMany = db.transaction((rows: string[][]) => {
         for (const row of rows) {
           const get = (key: string) => row[headers.indexOf(key)]?.trim() || '';
+          const bc = get('barcode') || null;
+          const before = bc ? (db.prepare('SELECT id, stock_qty FROM products WHERE barcode = ?').get(bc) as { id: number; stock_qty: number } | undefined) : undefined;
           const res = insert.run(
-            get('barcode') || null,
+            bc,
             get('name'),
             get('category') || null,
             get('vendor') || get('brand') || null,
@@ -423,7 +439,11 @@ export function registerProductHandlers(): void {
             truthy(get('age_restricted') || get('age_restriction') || get('21+')) ? 1 : 0
           );
           
-          enqueueInventorySnapshot(Number(res.lastInsertRowid), 'manual', db);
+          const pid = before ? before.id : Number(res.lastInsertRowid);
+          enqueueInventorySnapshot(pid, 'manual', db);
+          const newQty = parseInt(get('stock_qty') || get('stock')) || 0;
+          const delta = newQty - (before ? before.stock_qty : 0);
+          if (delta) enqueueStockMovement(pid, delta, 'manual', db);
           imported++;
         }
       });

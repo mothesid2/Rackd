@@ -1176,6 +1176,58 @@ export function restoreCloudRowIfMissing(db: Database.Database, table: string, c
 }
 
 
+const STOCK_RECONCILE_INTERVAL_MS = 5 * 60 * 1000;
+const KEY_LAST_STOCK_RECONCILE = 'last_stock_reconcile_at';
+
+/**
+ * Stock converges location-wide: the cloud ledger (sum of every register's stock movements per barcode) is the
+ * truth, so no register ever needs a manual count to "catch up". Only products with a baseline row are touched
+ * (location_stock_ledger.has_baseline), and never a product with an unsent local stock change.
+ */
+export async function reconcileStockFromLedger(
+  supabase: NonNullable<ReturnType<typeof getSupabase>>,
+  db: Database.Database
+): Promise<number> {
+  if (!getLocationId(db)) return 0;
+  const last = readSetting(KEY_LAST_STOCK_RECONCILE, db);
+  if (last && Date.now() - new Date(last).getTime() < STOCK_RECONCILE_INTERVAL_MS) return 0;
+
+  const ledger = new Map<string, number>();
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase.rpc('location_stock_ledger').order('barcode').range(from, from + 999);
+    if (error) throw new Error(error.message);
+    for (const r of (data ?? []) as { barcode: string; total: number; has_baseline: boolean }[]) {
+      if (r.has_baseline) ledger.set(r.barcode, Number(r.total) || 0);
+    }
+    if (!data || data.length < 1000) break;
+  }
+
+  const products = db.prepare('SELECT id, barcode, stock_qty FROM products WHERE barcode IS NOT NULL').all() as
+    { id: number; barcode: string; stock_qty: number }[];
+  const pending = db.prepare(
+    `SELECT 1 FROM sync_queue
+      WHERE synced = 0 AND dead_letter = 0
+        AND ((table_name = 'inventory' AND record_id = ?)
+          OR (table_name = 'stock_movements' AND json_extract(payload, '$.product_id') = ?))
+      LIMIT 1`
+  );
+  let fixed = 0;
+  db.transaction(() => {
+    for (const p of products) {
+      const total = ledger.get(p.barcode);
+      if (total === undefined) continue;
+      const expected = Math.max(0, Math.round(total));
+      if (p.stock_qty === expected) continue;
+      if (pending.get(String(p.id), p.id)) continue;
+      db.prepare('UPDATE products SET stock_qty = ? WHERE id = ?').run(expected, p.id);
+      fixed++;
+    }
+  })();
+  writeSetting(KEY_LAST_STOCK_RECONCILE, new Date().toISOString(), db);
+  if (fixed) console.log(`[sync] reconcileStockFromLedger: corrected ${fixed} product(s) to the location ledger`);
+  return fixed;
+}
+
 async function reconcileOwnTransactions(
   supabase: NonNullable<ReturnType<typeof getSupabase>>,
   db: Database.Database
@@ -1197,6 +1249,7 @@ async function reconcileOwnTransactions(
         .select('*')
         .eq('tenant_id', tenantId)
         .eq('location_id', locationId)
+        .eq('register_id', getRegisterId(db)) // only THIS register's own sales; ids collide across registers
         .gt('id', cursor)
         .order('id', { ascending: true })
         .limit(BATCH_SIZE);
@@ -1235,6 +1288,7 @@ async function reconcileOwnTransactions(
           .select('*')
           .eq('tenant_id', tenantId)
           .eq('location_id', locationId)
+          .eq('register_id', getRegisterId(db))
           .eq('transaction_id', txn.id as number);
         if (itemErr || !items || !items.length) continue;
         const insertItems = db.transaction((rows: Record<string, unknown>[]) => {
@@ -1385,6 +1439,12 @@ async function runCycle(): Promise<void> {
     
     const reconcileError = await reconcileOwnTransactions(supabase, db);
     if (reconcileError && !lastError) lastError = reconcileError;
+    // One-time: push a fresh snapshot of every product so the cloud (and the stock baseline) reflects this register's real counts.
+    try {
+      if (!readSetting('inventory_resync_v1', db)) { resyncAllInventory(db); writeSetting('inventory_resync_v1', new Date().toISOString(), db); }
+    } catch (err) { console.warn('[sync] inventory resync failed (non-fatal):', String(err)); }
+    try { await reconcileStockFromLedger(supabase, db); }
+    catch (err) { console.warn('[sync] stock reconcile failed (non-fatal):', String(err)); }
 
     
     
