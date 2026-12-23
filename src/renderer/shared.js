@@ -196,21 +196,93 @@ async function catalogAutoFill(barcodeElId, statusElId) {
   const it = res.item;
   const fill = (id, val) => { const el = document.getElementById(id); if (el && !el.value && val != null && val !== '') el.value = val; };
   fill('ap-name', it.product_name);
-  fill('ap-category', it.category);
-  fill('ap-vendor', it.brand);
+  // Category must be a managed one; vendor snaps to an existing spelling.
+  const catEl = document.getElementById('ap-category');
+  const catHit = it.category ? suggestExact(it.category, productSuggest.categories) : undefined;
+  if (catEl && !catEl.value && catHit) catEl.value = catHit;
+  const venEl = document.getElementById('ap-vendor');
+  if (venEl && !venEl.value && it.brand) venEl.value = suggestExact(it.brand, productSuggest.vendors) || suggestClean(it.brand);
   if (it.suggested_retail_price != null) fill('ap-price', it.suggested_retail_price);
   if (it.unit_cost != null) fill('ap-cost', it.unit_cost);
   statusEl.innerHTML = `<span style="color:var(--good)">✓ Auto-filled from <strong>${esc(it.source)}</strong> catalog${res.confidence === 'fuzzy' ? ' (fuzzy — verify)' : ''}.</span>`;
 }
 
 
+// Type-ahead lists for the Add Product form. Category must be one of the managed categories; Vendor/Brand is free
+// text but snaps to an existing spelling (so "camel", "Camel " and "CAMEL" don't become three vendors).
+function suggestKey(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]/g, ''); }
+function suggestClean(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
+function suggestDistance(a, b) {
+  const m = a.length, n = b.length; if (!m) return n; if (!n) return m;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[n];
+}
+function suggestExact(value, options) { const k = suggestKey(value); return k ? options.find((o) => suggestKey(o) === k) : undefined; }
+function suggestNear(value, options) {
+  const k = suggestKey(value); if (k.length < 4) return undefined;
+  return options.find((o) => { const ok = suggestKey(o); return ok !== k && Math.abs(ok.length - k.length) <= 2 && suggestDistance(k, ok) <= (k.length >= 8 ? 2 : 1); });
+}
+const productSuggest = { categories: [], vendors: [], wired: false };
+
 async function loadProductCategoryOptions(selectId) {
   const res = await window.api.categoryNames();
   const names = (res.success && res.names) || [];
-  const sel = document.getElementById(selectId);
-  const prev = sel.value;
-  sel.innerHTML = '<option value="">— Select category —</option>' + names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
-  sel.value = prev;
+  productSuggest.categories = names;
+  const el = document.getElementById(selectId);
+  if (el.tagName === 'INPUT') {
+    const dl = document.getElementById(selectId + '-list');
+    if (dl) dl.innerHTML = names.map((n) => `<option value="${esc(n)}"></option>`).join('');
+  } else {
+    const prev = el.value;
+    el.innerHTML = '<option value="">— Select category —</option>' + names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    el.value = prev;
+  }
+  await loadProductVendorOptions();
+  wireProductSuggest();
+}
+
+async function loadProductVendorOptions() {
+  const seen = new Map();
+  const add = (v) => { const c = suggestClean(v); const k = suggestKey(c); if (k && !seen.has(k)) seen.set(k, c); };
+  try { const r = await window.api.getProducts(); if (r.success) (r.products || []).forEach((p) => add(p.vendor)); } catch { }
+  try { const m = await window.api.listManufacturers(); if (m.success) (m.manufacturers || []).forEach((x) => add(x.name)); } catch { }
+  productSuggest.vendors = [...seen.values()].sort((a, b) => a.localeCompare(b));
+  const dl = document.getElementById('ap-vendor-list');
+  if (dl) dl.innerHTML = productSuggest.vendors.map((v) => `<option value="${esc(v)}"></option>`).join('');
+}
+
+function wireProductSuggest() {
+  if (productSuggest.wired) return;
+  const cat = document.getElementById('ap-category'), ven = document.getElementById('ap-vendor');
+  if (cat && cat.tagName === 'INPUT') {
+    cat.addEventListener('change', () => {
+      const v = suggestClean(cat.value); if (!v) { cat.value = ''; return; }
+      const hit = suggestExact(v, productSuggest.categories);
+      if (hit) cat.value = hit;
+      else { cat.value = ''; showToast(`"${v}" isn't a category — pick one from the list, or add it under Merchandise → Categories`, 'warning'); }
+    });
+  }
+  if (ven) {
+    const hint = document.getElementById('ap-vendor-hint');
+    ven.addEventListener('input', () => { if (hint) hint.textContent = ''; });
+    ven.addEventListener('change', () => {
+      const v = suggestClean(ven.value); ven.value = v; if (hint) hint.textContent = '';
+      if (!v) return;
+      const hit = suggestExact(v, productSuggest.vendors);
+      if (hit) { ven.value = hit; return; }
+      const near = suggestNear(v, productSuggest.vendors);
+      if (near && hint) {
+        hint.innerHTML = `Did you mean <a href="#" id="ap-vendor-use" style="font-weight:700">${esc(near)}</a>? (or keep "${esc(v)}" as a new vendor)`;
+        document.getElementById('ap-vendor-use').onclick = (e) => { e.preventDefault(); ven.value = near; hint.textContent = ''; };
+      }
+    });
+  }
+  productSuggest.wired = true;
 }
 
 
