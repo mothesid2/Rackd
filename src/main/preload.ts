@@ -85,8 +85,6 @@ contextBridge.exposeInMainWorld('api', {
   getCustomerUpsell: (id: number) => ipcRenderer.invoke('customers:upsell', id),
 
   
-  sendSmsBlast: (message: string, filter: object) =>
-    ipcRenderer.invoke('sms:blast', message, filter),
   sendSingleSms: (phone: string, message: string) =>
     ipcRenderer.invoke('sms:single', phone, message),
   sendReceiptSms: (txnId: number, phone: string) =>
