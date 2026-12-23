@@ -18,6 +18,18 @@
     .pill.mfr { background: var(--loyalty-dim); color: var(--loyalty); }
     .chip { display: inline-flex; align-items: center; gap: 6px; background: var(--info-dim); color: var(--info); border-radius: 16px; padding: 3px 10px; font-size: 12px; margin: 2px 4px 2px 0; }
     .chip button { border: none; background: none; color: var(--info); cursor: pointer; font-weight: 800; }
+    /* Tall rules must never push Cancel/Save off screen: the form body scrolls, the buttons stay pinned. */
+    #ruleModal .modal { display: flex; flex-direction: column; max-height: calc(100vh - 40px); max-width: 640px; }
+    #ruleModal .rule-scroll { overflow-y: auto; flex: 1 1 auto; min-height: 0; padding-right: 6px; margin-right: -6px; }
+    #ruleModal .modal-actions { flex: 0 0 auto; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+    #rSkuChips { max-height: 150px; overflow-y: auto; }
+    .item-results { border: 1px solid var(--line); border-radius: 8px; margin-top: 6px; max-height: 220px; overflow-y: auto; background: var(--panel); }
+    .item-result { display: flex; justify-content: space-between; gap: 12px; padding: 8px 10px; cursor: pointer; border-bottom: 1px solid var(--line-soft, var(--line)); font-size: 13px; }
+    .item-result:last-child { border-bottom: none; }
+    .item-result:hover, .item-result.hl { background: var(--panel-2); }
+    .item-result .sub { color: var(--muted); font-size: 12px; }
+    .item-result.added { opacity: .5; }
+    .item-tools { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; font-size: 12px; color: var(--muted); }
     .rowbtn { background: var(--line-soft); border: 1px solid var(--line); border-radius: 7px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
     .mgr-block { background: var(--bad-dim); color: var(--bad); border-radius: 8px; padding: 14px; }
   </style>
@@ -46,9 +58,10 @@
 
   
   <div class="modal-overlay" id="ruleModal" style="display:none">
-    <div class="modal" style="max-width:520px">
+    <div class="modal">
       <button class="modal-close" onclick="closeModal('ruleModal')" data-tooltip="Close" aria-label="Close">×</button>
       <div class="modal-title" id="ruleTitle">New Rule</div>
+      <div class="rule-scroll">
       <input type="hidden" id="rUid" />
       <div class="form-group"><label>Rule name *</label><input type="text" id="rName" placeholder="Camel Blue BOGO $1 off" /></div>
       <div class="form-row">
@@ -62,8 +75,10 @@
         </div>
       </div>
       <div class="form-group">
-        <label>Qualifying SKUs / barcodes *</label>
-        <input type="text" id="rSkuInput" placeholder="Scan or type a barcode, press Enter" />
+        <label>Qualifying items *</label>
+        <input type="text" id="rSkuInput" autocomplete="off" placeholder="Search by name, brand, category or barcode — or scan a barcode" />
+        <div id="rResults" class="item-results" style="display:none"></div>
+        <div class="item-tools"><span id="rCount">0 items</span><button type="button" class="rowbtn" id="rClearAll" onclick="clearSkus()">Remove all</button></div>
         <div id="rSkuChips" style="margin-top:6px"></div>
       </div>
       <div class="form-row">
@@ -80,6 +95,7 @@
         <div style="font-size:12px;color:var(--muted);margin-top:4px">Also decides the discount's tax treatment: manufacturer-funded rebates are taxed on the pre-discount price (the retailer is reimbursed, not the price actually lowered); off, the discount reduces the taxable price like a normal store coupon.</div>
       </div>
       <div class="form-group"><label style="display:flex;align-items:center;gap:8px;text-transform:none"><input type="checkbox" id="rActive" checked style="width:auto" /> Active</label></div>
+      </div>
       <div class="modal-actions">
         <button class="btn btn-gray" onclick="closeModal('ruleModal')">Cancel</button>
         <button class="btn btn-navy" id="ruleSaveBtn" onclick="saveRule()">Save Rule</button>
@@ -108,8 +124,27 @@
       manufacturers = (m.success && m.manufacturers) || [];
       document.getElementById('rMfr').innerHTML = '<option value="">— none —</option>' +
         manufacturers.map(x => `<option value="${esc(x.uid)}">${esc(x.name)}</option>`).join('');
-      document.getElementById('rSkuInput').addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); addSku(e.target.value); e.target.value = ''; }
+      const pr = await window.api.getProducts();
+      allProducts = (pr.success && pr.products) || [];
+      byBarcode = new Map(allProducts.filter((p) => p.barcode).map((p) => [String(p.barcode), p]));
+      const skuInput = document.getElementById('rSkuInput');
+      skuInput.addEventListener('input', runSearch);
+      skuInput.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          if (!shown.length) return;
+          e.preventDefault();
+          hl = Math.max(0, Math.min(Math.min(shown.length, 60) - 1, hl + (e.key === 'ArrowDown' ? 1 : -1)));
+          document.querySelectorAll('#rResults .item-result[data-i]').forEach((el) => el.classList.toggle('hl', Number(el.dataset.i) === hl));
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          const v = e.target.value.trim();
+          if (!v) return;
+          const exact = byBarcode.get(v);                       // a scanned barcode
+          if (exact) { addSku(v); }
+          else if (shown.length) { pickResult(hl); return; }   // pick the highlighted match
+          else { addSku(v); }                                   // unknown barcode typed in full
+          e.target.value = ''; runSearch();
+        } else if (e.key === 'Escape') { document.getElementById('rResults').style.display = 'none'; }
       });
       loadRules();
     });
@@ -134,7 +169,7 @@
           <td><strong>${esc(rule.name)}</strong>${rule.is_manufacturer_funded ? '' : ' <span class="pill off">store-funded</span>'}</td>
           <td>${rule.manufacturer_uid ? `<span class="pill mfr">${esc(rule.manufacturer_name || mfrName(rule.manufacturer_uid))}</span>` : '—'}</td>
           <td>${TYPE_LABEL[rule.rule_type] || esc(rule.rule_type)}</td>
-          <td>${rule.qualifying_quantity} of ${(rule.qualifying_skus || []).length} SKU(s)</td>
+          <td>${rule.qualifying_quantity} of ${(rule.qualifying_skus || []).length} item(s)</td>
           <td>${esc(disc)}</td>
           <td style="font-size:12px;color:var(--muted)">${esc(win)}</td>
           <td><span class="pill ${rule.is_active ? 'on' : 'off'}">${rule.is_active ? 'Active' : 'Off'}</span></td>
@@ -146,12 +181,56 @@
       }).join('');
     }
 
+    let allProducts = [];
+    let byBarcode = new Map();
+    let shown = [];
+    let hl = 0;
+
+    function productLine(p) { return [p.vendor, p.category].filter(Boolean).join(' · '); }
+
     function renderChips() {
-      document.getElementById('rSkuChips').innerHTML = skuChips.map((s, i) =>
-        `<span class="chip">${esc(s)} <button onclick="removeSku(${i})">×</button></span>`).join('') || '<span style="font-size:12px;color:var(--faint)">No SKUs added yet</span>';
+      document.getElementById('rSkuChips').innerHTML = skuChips.map((s, i) => {
+        const p = byBarcode.get(s);
+        const label = p ? p.name : s;
+        return `<span class="chip" title="${esc(s)}">${esc(label)} <button onclick="removeSku(${i})" aria-label="Remove">×</button></span>`;
+      }).join('') || '<span style="font-size:12px;color:var(--faint)">No items added yet</span>';
+      document.getElementById('rCount').textContent = `${skuChips.length} item${skuChips.length === 1 ? '' : 's'}`;
     }
     function addSku(v) { const s = String(v || '').trim(); if (s && !skuChips.includes(s)) { skuChips.push(s); renderChips(); } }
-    function removeSku(i) { skuChips.splice(i, 1); renderChips(); }
+    function removeSku(i) { skuChips.splice(i, 1); renderChips(); runSearch(); }
+    function clearSkus() { skuChips = []; renderChips(); runSearch(); }
+
+    // Every word must match somewhere in name, brand/vendor, category or barcode.
+    function searchProducts(q) {
+      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      if (!words.length) return [];
+      return allProducts.filter((p) => {
+        const hay = `${p.name || ''} ${p.vendor || ''} ${p.category || ''} ${p.barcode || ''}`.toLowerCase();
+        return words.every((w) => hay.includes(w));
+      });
+    }
+    function runSearch() {
+      const q = document.getElementById('rSkuInput').value;
+      const box = document.getElementById('rResults');
+      if (!q.trim()) { box.style.display = 'none'; shown = []; return; }
+      shown = searchProducts(q).filter((p) => p.barcode);
+      hl = 0;
+      if (!shown.length) {
+        box.innerHTML = '<div class="item-result" style="cursor:default"><span class="sub">No matching items. Press Enter to add it as a barcode.</span></div>';
+        box.style.display = 'block'; return;
+      }
+      const addable = shown.filter((p) => !skuChips.includes(p.barcode)).length;
+      box.innerHTML = (addable > 1
+        ? `<div class="item-result" style="background:var(--panel-2);font-weight:600" onclick="addAllShown()"><span>Add all ${addable} matches</span><span class="sub">click</span></div>` : '')
+        + shown.slice(0, 60).map((p, i) => `
+        <div class="item-result${skuChips.includes(p.barcode) ? ' added' : ''}${i === hl ? ' hl' : ''}" data-i="${i}" onclick="pickResult(${i})">
+          <span><strong>${esc(p.name)}</strong><br><span class="sub">${esc(productLine(p)) || '—'}</span></span>
+          <span class="sub" style="text-align:right">${fmt(p.price)}<br>${esc(p.barcode)}</span>
+        </div>`).join('') + (shown.length > 60 ? `<div class="item-result" style="cursor:default"><span class="sub">${shown.length - 60} more — keep typing to narrow it down</span></div>` : '');
+      box.style.display = 'block';
+    }
+    function pickResult(i) { const p = shown[i]; if (p) { addSku(p.barcode); runSearch(); document.getElementById('rSkuInput').focus(); } }
+    function addAllShown() { shown.forEach((p) => addSku(p.barcode)); runSearch(); }
 
     function openRule(rule) {
       document.getElementById('ruleTitle').textContent = rule ? 'Edit Rule' : 'New Rule';
@@ -167,6 +246,8 @@
       document.getElementById('rFunded').checked = rule ? !!rule.is_manufacturer_funded : true;
       document.getElementById('rActive').checked = rule ? !!rule.is_active : true;
       skuChips = rule ? (rule.qualifying_skus || []).slice() : [];
+      document.getElementById('rSkuInput').value = '';
+      document.getElementById('rResults').style.display = 'none';
       renderChips();
       openModal('ruleModal');
     }
@@ -200,7 +281,7 @@
         is_active: document.getElementById('rActive').checked,
       };
       if (!rule.name) { showToast('Rule name is required', 'warning'); return; }
-      if (!rule.qualifying_skus.length) { showToast('Add at least one qualifying SKU', 'warning'); return; }
+      if (!rule.qualifying_skus.length) { showToast('Add at least one qualifying item', 'warning'); return; }
 
       const snapshot = rules.slice();
       const payload = { ...rule, uid: isNew ? undefined : rule.uid };
