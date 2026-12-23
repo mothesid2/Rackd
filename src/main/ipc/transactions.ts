@@ -3,7 +3,7 @@ import { DateTime } from 'luxon';
 import { getDb } from '../db/schema';
 import { getCurrentSession } from './auth';
 import { nowCT, todayCT, getBusinessTZ, businessDayStart, businessDayBounds, scheduledBusinessDayStart } from '../utils/time';
-import { enqueueLocalRow, enqueueInventorySnapshot, enqueueStockMovement, enqueueCustomer, enqueueSync, getLocationId, getTenantId, getRegisterId } from '../supabase/sync';
+import { localCashierName, enqueueLocalRow, enqueueInventorySnapshot, enqueueStockMovement, enqueueCustomer, enqueueSync, getLocationId, getTenantId, getRegisterId } from '../supabase/sync';
 import { getSupabase, isSupabaseConfigured } from '../supabase/client';
 import { assertWritable } from '../supabase/licenseCheck';
 import { requirePermission } from '../permissions';
@@ -335,10 +335,15 @@ export function registerTransactionHandlers(): void {
       const { data, error, count } = await q;
       if (error) return { success: false, error: error.message };
 
+      const ownRegister = getRegisterId();
+      const ldb = getDb();
       const transactions = (data || []).map((t: Record<string, unknown>) => ({
         ...t,
         customer_name: null,
-        cashier_name: `Register ${String(t.register_id || '').slice(0, 8)}`,
+        // Cashier, never the register. Older sales fall back to this register's own user list when they are its sales.
+        cashier_name: (t.cashier_name as string | null)
+          || (t.register_id === ownRegister && t.cashier_id != null ? localCashierName(ldb, Number(t.cashier_id)) : null)
+          || '—',
       }));
       return { success: true, transactions, total: count || 0, page, perPage };
     } catch (err) {
@@ -379,7 +384,14 @@ export function registerTransactionHandlers(): void {
 
       return {
         success: true,
-        transaction: { ...transaction, customer_name: null, cashier_name: `Register ${String(registerId).slice(0, 8)}` },
+        transaction: {
+          ...transaction,
+          customer_name: null,
+          cashier_name: (transaction as Record<string, unknown>).cashier_name
+            || (registerId === getRegisterId() && (transaction as Record<string, unknown>).cashier_id != null
+              ? localCashierName(getDb(), Number((transaction as Record<string, unknown>).cashier_id)) : null)
+            || 'N/A',
+        },
         items: (items || []).map((i: Record<string, unknown>) => ({
           ...i,
           product_name: (i.product_id != null && nameById.get(i.product_id as number)) || i.description || i.category || 'Item',

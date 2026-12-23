@@ -370,7 +370,10 @@ export function enqueueLocalRow(
   if (!isSupabaseConfigured()) return false;
   const row = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
   if (!row) return false;
-  
+  if (table === 'transactions' && row.cashier_id != null) {
+    // Carry the cashier's name: the cloud only gets this register's local cashier_id, which other registers cannot resolve.
+    row.cashier_name = localCashierName(db, Number(row.cashier_id));
+  }
   return enqueueSync(table, id, operation, { ...row, tenant_id: getTenantId(db) }, db);
 }
 
@@ -1176,6 +1179,24 @@ export function restoreCloudRowIfMissing(db: Database.Database, table: string, c
 }
 
 
+export function localCashierName(db: Database.Database, userId: number): string | null {
+  const u = db.prepare('SELECT name, username FROM users WHERE id = ?').get(userId) as { name: string | null; username: string | null } | undefined;
+  return u ? ((u.name || '').trim() || u.username || null) : null;
+}
+
+const KEY_CASHIER_BACKFILL = 'cashier_names_backfill_v1';
+/** One-time: name the cashier on this register's sales that are already in the cloud. */
+async function backfillCashierNames(supabase: NonNullable<ReturnType<typeof getSupabase>>, db: Database.Database): Promise<void> {
+  if (readSetting(KEY_CASHIER_BACKFILL, db) || !getLocationId(db)) return;
+  const users = db.prepare('SELECT id, name, username FROM users').all() as { id: number; name: string | null; username: string | null }[];
+  const map: Record<string, string> = {};
+  for (const u of users) { const n = (u.name || '').trim() || u.username; if (n) map[String(u.id)] = n; }
+  if (!Object.keys(map).length) return;
+  const { error } = await supabase.rpc('set_cashier_names', { p_register: getRegisterId(db), p_map: map });
+  if (error) throw new Error(error.message);
+  writeSetting(KEY_CASHIER_BACKFILL, new Date().toISOString(), db);
+}
+
 const STOCK_RECONCILE_INTERVAL_MS = 5 * 60 * 1000;
 const KEY_LAST_STOCK_RECONCILE = 'last_stock_reconcile_at';
 
@@ -1443,6 +1464,8 @@ async function runCycle(): Promise<void> {
     try {
       if (!readSetting('inventory_resync_v1', db)) { resyncAllInventory(db); writeSetting('inventory_resync_v1', new Date().toISOString(), db); }
     } catch (err) { console.warn('[sync] inventory resync failed (non-fatal):', String(err)); }
+    try { await backfillCashierNames(supabase, db); }
+    catch (err) { console.warn('[sync] cashier-name backfill failed (non-fatal):', String(err)); }
     try { await reconcileStockFromLedger(supabase, db); }
     catch (err) { console.warn('[sync] stock reconcile failed (non-fatal):', String(err)); }
 
