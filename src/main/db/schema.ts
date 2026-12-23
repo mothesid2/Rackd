@@ -288,6 +288,8 @@ export function initSchema(db: Database.Database): void {
   if (addedAgeCol) { try { db.exec(`UPDATE products SET age_restricted = 1`); } catch {  } }
   try { db.exec(`ALTER TABLE customers ADD COLUMN license_number TEXT`); } catch {  }
   try { db.exec(`ALTER TABLE customers ADD COLUMN address TEXT`); } catch {  }
+  try { db.exec(`ALTER TABLE customers ADD COLUMN opt_in_email INTEGER NOT NULL DEFAULT 0`); } catch {  }
+  try { db.exec(`ALTER TABLE customers ADD COLUMN email_consent_at TEXT`); } catch {  }
   try { db.exec(`ALTER TABLE customers ADD COLUMN city TEXT`); } catch {  }
   try { db.exec(`ALTER TABLE customers ADD COLUMN state TEXT`); } catch {  }
   try { db.exec(`ALTER TABLE customers ADD COLUMN zip TEXT`); } catch {  }

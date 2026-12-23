@@ -69,6 +69,7 @@ export const BLOCKED_ACTIONS = [
   'receipt_print',
   'invoice_edit',
   'sms_send',
+  'email_send',
   'scan_data_submit',
   'loyalty_redeem',
   'promo_run',

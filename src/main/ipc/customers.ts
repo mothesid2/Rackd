@@ -158,7 +158,7 @@ export function registerCustomerHandlers(): void {
   ipcMain.handle('customers:add', async (_event, data: {
     first_name: string; last_name: string; phone?: string;
     email?: string; address?: string; city?: string; state?: string;
-    zip?: string; dob?: string; license_number?: string; notes?: string; opt_in_sms?: boolean;
+    zip?: string; dob?: string; license_number?: string; notes?: string; opt_in_sms?: boolean; opt_in_email?: boolean;
     sms_consent_signature?: string;
   }) => {
     try {
@@ -166,8 +166,8 @@ export function registerCustomerHandlers(): void {
       const db = getDb();
       const id = db.transaction(() => {
         const result = db.prepare(`
-          INSERT INTO customers (first_name, last_name, phone, email, address, city, state, zip, dob, license_number, notes, opt_in_sms, sms_consent_at, sms_consent_signature)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO customers (first_name, last_name, phone, email, address, city, state, zip, dob, license_number, notes, opt_in_sms, sms_consent_at, sms_consent_signature, opt_in_email, email_consent_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
           data.first_name,
           data.last_name,
@@ -182,7 +182,9 @@ export function registerCustomerHandlers(): void {
           data.notes || null,
           data.opt_in_sms ? 1 : 0,
           data.opt_in_sms ? nowCT() : null,
-          data.opt_in_sms ? (data.sms_consent_signature || null) : null
+          data.opt_in_sms ? (data.sms_consent_signature || null) : null,
+          data.opt_in_email && data.email ? 1 : 0,
+          data.opt_in_email && data.email ? nowCT() : null
         );
         const newId = result.lastInsertRowid as number;
         
@@ -199,10 +201,26 @@ export function registerCustomerHandlers(): void {
     try {
       const w = assertWritable('customer_edit'); if (!w.ok) return { success: false, error: w.error };
       const db = getDb();
-      const allowed = ['first_name', 'last_name', 'phone', 'email', 'address', 'city', 'state', 'zip', 'dob', 'license_number', 'notes', 'opt_in_sms'];
+      const allowed = ['first_name', 'last_name', 'phone', 'email', 'address', 'city', 'state', 'zip', 'dob', 'license_number', 'notes', 'opt_in_sms', 'opt_in_email'];
       const fields = Object.keys(data).filter((k) => allowed.includes(k));
       if (fields.length === 0) return { success: false, error: 'No valid fields' };
 
+      // A different address is a different person/consent: drop email opt-in unless the caller sets it explicitly.
+      if (fields.includes('email') && !fields.includes('opt_in_email')) {
+        const cur = db.prepare('SELECT email FROM customers WHERE id = ?').get(id) as { email?: string } | undefined;
+        if (String(data.email || '').trim().toLowerCase() !== String(cur?.email || '').trim().toLowerCase()) {
+          data.opt_in_email = 0; data.email_consent_at = null; fields.push('opt_in_email', 'email_consent_at');
+        }
+      }
+      // Email consent: record when it was given; refuse to opt in an address-less customer.
+      if (fields.includes('opt_in_email')) {
+        const row = db.prepare('SELECT email FROM customers WHERE id = ?').get(id) as { email?: string } | undefined;
+        const email = String(('email' in data ? data.email : row?.email) || '').trim();
+        if (data.opt_in_email && !email) return { success: false, error: 'Add an email address before enabling email marketing.' };
+        data.opt_in_email = data.opt_in_email ? 1 : 0;
+        data.email_consent_at = data.opt_in_email ? nowCT() : null;
+        if (!fields.includes('email_consent_at')) fields.push('email_consent_at');
+      }
       const sets = fields.map((f) => `${f} = ?`).join(', ');
       const vals = fields.map((f) => data[f]);
       db.transaction(() => {

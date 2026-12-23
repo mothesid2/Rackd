@@ -8,6 +8,7 @@ import { registerProductHandlers } from './ipc/products';
 import { registerTransactionHandlers } from './ipc/transactions';
 import { registerCustomerHandlers } from './ipc/customers';
 import { registerSmsHandlers } from './ipc/sms';
+import { registerEmailHandlers } from './ipc/email';
 import { registerInvoiceHandlers } from './ipc/invoices';
 import { registerXZOutHandlers } from './ipc/xzout';
 import { registerReceiptHandlers } from './ipc/receipt';
@@ -105,6 +106,7 @@ app.whenReady().then(() => {
   registerTransactionHandlers();
   registerCustomerHandlers();
   registerSmsHandlers();
+  registerEmailHandlers();
   registerInvoiceHandlers();
   registerXZOutHandlers();
   registerReceiptHandlers();

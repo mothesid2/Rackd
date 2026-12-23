@@ -110,6 +110,9 @@ contextBridge.exposeInMainWorld('api', {
   getAgeLog: (opts?: object) => ipcRenderer.invoke('compliance:ageLog', opts),
 
   
+  getEmailAudience: (filter: object) => ipcRenderer.invoke('email:audience', filter),
+  sendEmailBlast: (args: object) => ipcRenderer.invoke('email:blast', args),
+  sendEmailTest: (args: object) => ipcRenderer.invoke('email:test', args),
   getBirthdaysToday: () => ipcRenderer.invoke('promos:birthdaysToday'),
   runBirthdayPromos: () => ipcRenderer.invoke('promos:runBirthdays'),
   validatePromo: (code: string) => ipcRenderer.invoke('promos:validate', code),

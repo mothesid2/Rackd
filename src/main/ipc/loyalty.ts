@@ -2,7 +2,8 @@ import { ipcMain } from 'electron';
 import { DateTime } from 'luxon';
 import { getDb } from '../db/schema';
 import { getCurrentSession } from './auth';
-import { getTwilioClient } from '../services/twilio';
+import { sendMarketingEmail, EMAIL_RE, type EmailRecipient } from '../services/marketingEmail';
+import { assertWritable } from '../supabase/licenseCheck';
 import { nowCT, getBusinessTZ } from '../utils/time';
 
 type Db = ReturnType<typeof getDb>;
@@ -67,30 +68,30 @@ export function registerLoyaltyHandlers(): void {
         .all() as { name: string; point_cost: number }[];
       if (!rewards.length) return { success: false, error: 'No rewards configured' };
 
-      const client = getTwilioClient();
-      const fromRow = db.prepare("SELECT value FROM settings WHERE key = 'twilio_from_number'").get() as { value: string } | undefined;
-      const fromNumber = fromRow?.value;
-      if (!client || !fromNumber) return { success: false, error: 'Twilio not configured' };
+      const w = assertWritable('email_send'); if (!w.ok) return { success: false, error: w.error };
 
-      const custs = db.prepare(`SELECT id, first_name, phone, loyalty_points FROM customers WHERE opt_in_sms = 1 AND loyalty_points > 0`)
-        .all() as { id: number; first_name: string; phone: string | null; loyalty_points: number }[];
+      const custs = db.prepare(`SELECT id, first_name, email, loyalty_points FROM customers
+                                WHERE opt_in_email = 1 AND email IS NOT NULL AND trim(email) <> '' AND loyalty_points > 0`)
+        .all() as { id: number; first_name: string; email: string; loyalty_points: number }[];
 
+      // One email per customer (each has its own point gap), sent through the same consent-checked path as blasts.
       let sent = 0, eligible = 0;
       for (const c of custs) {
         const target = rewards.find(r => r.point_cost > c.loyalty_points && (r.point_cost - c.loyalty_points) <= within);
         if (!target) continue;
+        const email = c.email.trim().toLowerCase();
+        if (!EMAIL_RE.test(email)) continue;
         eligible++;
-        const digits = (c.phone || '').replace(/\D/g, '');
-        if (!digits) continue;
         const need = target.point_cost - c.loyalty_points;
-        try {
-          await client.messages.create({
-            body: `Hi ${c.first_name}! You're just ${need} points from "${target.name}". Come see us! Reply STOP to unsubscribe`,
-            from: fromNumber,
-            to: digits.startsWith('1') ? `+${digits}` : `+1${digits}`,
-          });
-          sent++;
-        } catch {  }
+        const rec: EmailRecipient = { email, first_name: c.first_name };
+        const r = await sendMarketingEmail(db, {
+          kind: 'nudge',
+          subject: `You're ${need} points from a reward`,
+          message: `Hi ${c.first_name}!\n\nYou're just ${need} points away from "${target.name}". Come see us and redeem it!`,
+          recipients: [rec],
+        });
+        if (!r.success) return { success: false, error: r.error, sent, eligible };
+        if (r.sent) sent++;
       }
       return { success: true, sent, eligible };
     } catch (err) {

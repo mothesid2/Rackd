@@ -381,7 +381,7 @@ export function enqueueLocalRow(
 const CUSTOMER_CLOUD_COLUMNS = [
   'id', 'uid', 'first_name', 'last_name', 'phone', 'email', 'address', 'city', 'state', 'zip',
   'dob', 'license_number', 'notes', 'opt_in_sms', 'loyalty_points', 'lifetime_points', 'gold_member',
-  'created_at', 'updated_at',
+  'email_consent_at', 'created_at', 'updated_at',
 ] as const;
 
 
@@ -401,6 +401,7 @@ export function enqueueCustomer(
   const payload: Record<string, unknown> = { tenant_id: getTenantId(db) };
   for (const c of CUSTOMER_CLOUD_COLUMNS) payload[c] = row[c] ?? null;
   payload.opt_in_sms = !!row.opt_in_sms;
+  payload.opt_in_email = !!row.opt_in_email;
   payload.gold_member = !!row.gold_member;
   
   return enqueueSync('customers', String(row.uid), operation, payload, db);
@@ -435,6 +436,8 @@ function applyCustomer(row: Record<string, unknown>, db: Database.Database = get
   vals[0] = vals[0] ?? '';
   vals[1] = vals[1] ?? '';
   const optIn = row.opt_in_sms ? 1 : 0;
+  const optInEmail = row.opt_in_email ? 1 : 0;
+  const emailConsentAt = (row.email_consent_at as string | null) ?? null;
   const gold = row.gold_member ? 1 : 0;
   const loyalty = Number(row.loyalty_points) || 0;
   const lifetime = Number(row.lifetime_points) || 0;
@@ -443,16 +446,16 @@ function applyCustomer(row: Record<string, unknown>, db: Database.Database = get
   if (local) {
     db.prepare(
       `UPDATE customers SET first_name=?, last_name=?, phone=?, email=?, address=?, city=?, state=?, zip=?, dob=?,
-         license_number=?, notes=?, opt_in_sms=?, loyalty_points=?, lifetime_points=?, gold_member=?, uid=?, updated_at=?
+         license_number=?, notes=?, opt_in_sms=?, opt_in_email=?, email_consent_at=?, loyalty_points=?, lifetime_points=?, gold_member=?, uid=?, updated_at=?
        WHERE id=?`
-    ).run(...vals, optIn, loyalty, lifetime, gold, uid, updatedAt, local.id);
+    ).run(...vals, optIn, optInEmail, emailConsentAt, loyalty, lifetime, gold, uid, updatedAt, local.id);
   } else {
     db.prepare(
       `INSERT INTO customers (first_name, last_name, phone, email, address, city, state, zip, dob, license_number, notes,
-         opt_in_sms, loyalty_points, lifetime_points, gold_member, uid, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         opt_in_sms, opt_in_email, email_consent_at, loyalty_points, lifetime_points, gold_member, uid, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
-      ...vals, optIn, loyalty, lifetime, gold, uid,
+      ...vals, optIn, optInEmail, emailConsentAt, loyalty, lifetime, gold, uid,
       String(row.created_at ?? updatedAt), updatedAt
     );
   }

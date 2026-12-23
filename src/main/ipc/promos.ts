@@ -2,14 +2,14 @@ import { ipcMain } from 'electron';
 import { DateTime } from 'luxon';
 import { getDb } from '../db/schema';
 import { getCurrentSession } from './auth';
-import { getTwilioClient } from '../services/twilio';
+import { sendMarketingEmail, EMAIL_RE } from '../services/marketingEmail';
 import { nowCT, getBusinessTZ } from '../utils/time';
 import { assertWritable } from '../supabase/licenseCheck';
 import { enqueueCustomer } from '../supabase/sync';
 
 interface Customer {
   id: number; first_name: string; last_name: string; phone: string | null;
-  dob: string | null; opt_in_sms: number; loyalty_points: number;
+  email: string | null; dob: string | null; opt_in_email: number; loyalty_points: number;
 }
 
 
@@ -29,7 +29,7 @@ export function registerPromoHandlers(): void {
       const datePattern = today.toFormat('MM/dd') + '/%';
 
       const rows = db.prepare(
-        `SELECT id, first_name, last_name, phone, dob, opt_in_sms, loyalty_points
+        `SELECT id, first_name, last_name, phone, email, dob, opt_in_email, loyalty_points
          FROM customers WHERE dob LIKE ? ORDER BY last_name`
       ).all(datePattern) as Customer[];
 
@@ -37,8 +37,8 @@ export function registerPromoHandlers(): void {
         const code = `BDAY-${c.id}-${mmdd}`;
         const existing = db.prepare('SELECT used, expires_at FROM promo_codes WHERE code = ?').get(code) as { used: number } | undefined;
         return {
-          id: c.id, name: `${c.first_name} ${c.last_name}`, phone: c.phone,
-          opt_in_sms: c.opt_in_sms, code, already_generated: !!existing,
+          id: c.id, name: `${c.first_name} ${c.last_name}`, email: c.email,
+          opt_in_email: c.opt_in_email, code, already_generated: !!existing,
         };
       });
       return { success: true, birthdays: list };
@@ -50,7 +50,7 @@ export function registerPromoHandlers(): void {
   
   ipcMain.handle('promos:runBirthdays', async () => {
     try {
-      const w = assertWritable('sms_send'); if (!w.ok) return { success: false, error: w.error };
+      const w = assertWritable('email_send'); if (!w.ok) return { success: false, error: w.error };
       const session = getCurrentSession();
       if (session?.role !== 'manager') return { success: false, error: 'Manager access required' };
       const db = getDb();
@@ -61,13 +61,9 @@ export function registerPromoHandlers(): void {
       const expires = today.plus({ days: 7 }).toISODate();
 
       const birthdays = db.prepare(
-        `SELECT id, first_name, last_name, phone, dob, opt_in_sms, loyalty_points, lifetime_points, gold_member
+        `SELECT id, first_name, last_name, phone, email, dob, opt_in_email, loyalty_points, lifetime_points, gold_member
          FROM customers WHERE dob LIKE ?`
       ).all(datePattern) as (Customer & { lifetime_points: number; gold_member: number })[];
-
-      const client = getTwilioClient();
-      const fromRow = db.prepare("SELECT value FROM settings WHERE key = 'twilio_from_number'").get() as { value: string } | undefined;
-      const fromNumber = fromRow?.value;
 
       let generated = 0, sent = 0, bonuses = 0;
       const results: { name: string; code: string; sent: boolean; note: string }[] = [];
@@ -102,17 +98,20 @@ export function registerPromoHandlers(): void {
 
         
         let didSend = false, note = '';
-        const digits = (c.phone || '').replace(/\D/g, '');
-        if (!c.opt_in_sms) note = 'not opted in';
-        else if (!digits) note = 'no phone';
-        else if (!client || !fromNumber) note = 'Twilio not configured';
+        const email = (c.email || '').trim().toLowerCase();
+        if (!c.opt_in_email) note = 'not opted in to email';
+        else if (!EMAIL_RE.test(email)) note = 'no email';
         else {
-          try {
-            const reward = isGold ? 'a FREE disposable on us' : '$5 off your next visit';
-            const body = `Happy Birthday, ${c.first_name}! Enjoy ${reward} (7 days). Code: ${code}. Reply STOP to unsubscribe`;
-            await client.messages.create({ body, from: fromNumber, to: digits.startsWith('1') ? `+${digits}` : `+1${digits}` });
-            didSend = true; sent++; note = 'sent';
-          } catch (e) { note = 'send failed'; }
+          const reward = isGold ? 'a FREE disposable on us' : '$5 off your next visit';
+          const r = await sendMarketingEmail(db, {
+            kind: 'birthday',
+            subject: `Happy Birthday, ${c.first_name}! A gift from us`,
+            message: `Happy Birthday, ${c.first_name}!\n\nEnjoy ${reward}. Show this code at the register within 7 days (valid until ${expires}):\n\n${code}\n\nSee you soon!`,
+            recipients: [{ email, first_name: c.first_name }],
+          });
+          if (!r.success) note = r.error || 'send failed';
+          else if (r.sent) { didSend = true; sent++; note = 'sent'; }
+          else note = r.suppressed ? 'unsubscribed' : 'send failed';
         }
         results.push({ name: `${c.first_name} ${c.last_name}`, code, sent: didSend, note });
       }
