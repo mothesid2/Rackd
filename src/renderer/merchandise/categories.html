@@ -8,11 +8,12 @@
   <link rel="stylesheet" href="../shared-ui-kit.css" />
   <style>
     .page-layout { padding: 24px; padding-bottom: 72px; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
-    .split { display: grid; grid-template-columns: 320px 1fr; gap: 16px; flex: 1; overflow: hidden; }
+    .split { display: grid; grid-template-columns: 400px 1fr; gap: 16px; flex: 1; overflow: hidden; }
     .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: auto; }
     .cat-row { padding: 12px 14px; border-bottom: 1px solid var(--panel-2); cursor: pointer; display: flex; justify-content: space-between; align-items: center; }
     .cat-row:hover { background: var(--panel-2); } .cat-row.sel { background: var(--info-dim); }
-    .cat-row .name { font-weight: 700; }
+    .cat-row { gap: 10px; }
+    .cat-row .name { font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
     .cat-row .count { font-size: 12px; color: var(--muted); }
     .member-row { display: flex; align-items: center; justify-content: space-between; padding: 9px 4px; border-bottom: 1px solid var(--panel-2); font-size: 14px; }
     .rowbtn { background: var(--line-soft); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 5px 10px; font-size: 12px; cursor: pointer; }
@@ -95,9 +96,13 @@
 
   <script src="../shared.js"></script>
   <script src="../shared-ui-kit.js"></script>
+  <script src="../rackd-core.js"></script>
+  <script src="../counts-panel.js"></script>
   <script>
     let categories = [];
     let selected = null; 
+    let canCount = false;
+    const countsRpc = async (name, args) => { const r = await window.api.countsRpc(name, args); if (!r.success) throw new Error(r.error || 'Failed'); return r.data; };
 
     document.addEventListener('DOMContentLoaded', async () => {
       const s = (await window.api.getSession()).session;
@@ -106,6 +111,7 @@
         document.getElementById('body').style.display = 'none';
         return;
       }
+      canCount = await countsRpc('ta_me').then(m => m.permissions.run_inventory_count, () => false);
       await loadAll();
     });
 
@@ -123,9 +129,22 @@
         ? categories.map(c => `
           <div class="cat-row ${selected === c.id ? 'sel' : ''}" onclick="selectCategory(${c.id})">
             <div class="name">${esc(c.name)}</div>
-            <div class="count">${c.item_count} item${c.item_count !== 1 ? 's' : ''}</div>
+            <div style="display:flex;gap:6px;align-items:center;flex:none">
+              <span class="count">${c.item_count} item${c.item_count !== 1 ? 's' : ''}</span>
+              <button class="rowbtn" aria-label="Rename ${esc(c.name)}" onclick="event.stopPropagation(); rename(${c.id})">Rename</button>
+              ${canCount ? `<button class="rowbtn" aria-label="Print a count sheet for ${esc(c.name)}" onclick="event.stopPropagation(); printSheet(${c.id})">Print</button>` : ''}
+            </div>
           </div>`).join('')
         : '<div class="empty-hint">No categories yet — create one above.</div>';
+    }
+
+    const nameOf = (id) => categories.find(x => x.id === id).name;
+    const rename = (id) => openRename(id, nameOf(id));
+    const sheet = (id, start) => RackdCountsPanel.generate({ rpc: countsRpc }, { category: nameOf(id), start }).catch(e => { showToast(RackdCountsPanel.words(e), 'error'); return null; });
+    const printSheet = (id) => sheet(id, false);
+    async function startCount(id) {
+      const c = await sheet(id, true);
+      if (c) { sessionStorage.setItem('counts', JSON.stringify({ open: c.uid })); navigate('merchandise/counts'); }
     }
 
     function selectCategory(id) { selected = id; renderList(); renderDetail(); }
@@ -143,6 +162,8 @@
           <div style="font-weight:800;font-size:18px">${esc(c.name)}</div>
           <div style="display:flex;gap:8px">
             <button class="rowbtn" onclick="openRename(${c.id}, '${esc(c.name).replace(/'/g, "&#39;")}')">Rename</button>
+            ${canCount ? `<button class="rowbtn" onclick="printSheet(${c.id})">Print</button>
+            <button class="rowbtn" onclick="startCount(${c.id})">Start count</button>` : ''}
             <button class="rowbtn danger" onclick="deleteCategory(${c.id})">Delete</button>
           </div>
         </div>

@@ -158,8 +158,10 @@
       </div>
       <div id="adjTotal" style="font-size:13px;color:var(--accent);margin-bottom:12px"></div>
       <div class="form-group">
-        <label>Reason</label>
-        <input type="text" id="adjReason" placeholder="Damaged, counted, etc." />
+        <label for="adjCode">Reason</label>
+        <select id="adjCode"></select>
+        <input type="text" id="adjReason" maxlength="300" placeholder="Note (optional)" aria-label="Note" style="margin-top:8px" />
+        <div style="font-size:12px;color:var(--muted);margin-top:6px">Damaged, expired, theft, write-off and vendor shortage are counted as shrink.</div>
       </div>
       <div class="modal-actions">
         <button class="btn btn-gray" onclick="closeModal('adjustModal')">Cancel</button>
@@ -406,6 +408,7 @@
       document.getElementById('adjProductName').textContent = name;
       document.getElementById('adjDelta').value = '0';
       document.getElementById('adjReason').value = '';
+      document.getElementById('adjCode').innerHTML = [['other', 'Other change'], ...RackdCore.STOCK_REASONS].map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
       const packs = (products.find(p => p.id === id) || {}).packs || [];
       document.getElementById('adjPackWrap').style.display = packs.length ? '' : 'none';
       document.getElementById('adjPacks').value = '0';
@@ -428,7 +431,7 @@
 
     async function saveAdjustment() {
       const entry = adjustEntry();
-      const reason = document.getElementById('adjReason').value.trim();
+      const reason = { code: document.getElementById('adjCode').value, note: document.getElementById('adjReason').value.trim() };
       if (!entry || entry.delta === 0) { showToast('Enter a whole, non-zero quantity', 'warning'); return; }
       const res = await window.api.adjustStock(adjProductId, entry.delta, reason, undefined, entry.pack);
       if (res.success) {

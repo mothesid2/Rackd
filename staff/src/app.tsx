@@ -4,6 +4,7 @@ import { TEAM_PERMISSIONS, type TeamPermission } from '../../src/shared/permissi
 import type { PayPeriodType } from '../../src/shared/pay.ts';
 import type { Native, Store } from './native/types';
 import { Clock, type OpenEntry } from './clock';
+import type { Outbox } from './counts';
 import { Refused, type Config, type Session } from './session';
 
 export type Fn = keyof typeof FUNCTIONS;
@@ -13,7 +14,7 @@ export interface Settings { pay_period_type: PayPeriodType; pay_period_anchor: s
 export interface Me { uid: string; name: string; role: 'owner' | 'manager' | 'employee'; timezone: string; permissions: Record<string, boolean>; locations: Place[]; settings: Settings; open_entry: OpenEntry | null }
 export interface App {
   me: Me; cfg: Config; native: Native; store: Store; session: Session; clock: Clock;
-  path: string; go(path: string, replace?: boolean): void; back(): void; toast(text: string): void; reloadMe(): Promise<void>; signOut(): Promise<void>; waiting: number; syncClock(): Promise<void>; unread: number; setUnread(n: number): void;
+  path: string; go(path: string, replace?: boolean): void; back(): void; toast(text: string): void; reloadMe(): Promise<void>; signOut(): Promise<void>; waiting: number; syncClock(): Promise<void>; outbox: Outbox; unsent: number; syncCounts(): Promise<void>; unread: number; setUnread(n: number): void;
   can(key: TeamPermission['key']): boolean;
   rpc<T, F extends Fn = Fn>(fn: F, args?: Args<F>): Promise<T>;
 }
@@ -31,12 +32,14 @@ const MESSAGES: Record<string, string> = {
   cannot_approve_own_trade: 'Someone else has to approve your own trade.', shift_not_found: 'This shift is gone.', post_not_found: 'This post is gone.', blocked: 'You cannot message this person.', dms_off: 'Direct messages are turned off.', too_fast: 'You are posting very quickly. Wait a minute.',
   email_invalid: 'Check the email address.', email_in_use: 'This email belongs to someone else already.', owner_only: 'Only the owner can do this.', image_only: 'Choose a JPEG, PNG or WebP photo.', file_too_large: 'That file is too large.', location_required: 'Choose a store.',
   camera_denied: 'Camera access is off. Turn it on in your phone settings, or type the number instead.', camera_unavailable: 'Scanning is not available here. Type the number instead.', employee_not_found: 'This person is no longer on the team.', confirm_sign_in: 'Confirm it is you first.',
+  count_not_found: 'This count is not here yet. If it was made on a register, wait until that register is online.', count_closed: 'This count is finished or cancelled.', count_submitted: 'This count was submitted already. Only a recount can be changed now.', not_submitted: 'Submit the count first.', nothing_counted: 'Enter at least one count first.',
+  no_items: 'No items match. Choose other items.', options_invalid: 'Check what to put on the sheet.', units_invalid: 'Use whole numbers, zero or more.', name_required: 'Enter a name for the new item.', already_on_sheet: 'This item is on the sheet already.', item_not_found: 'This item is not on this count.', range_too_long: 'Choose a shorter period, two years at most.',
 };
 export const words = (e: unknown): string => { const c = e instanceof Error ? e.message : String(e); return MESSAGES[c] ?? 'Something went wrong. Please try again.'; };
 
 // ---------------------------------------------------------------- loading, with the last answer kept for offline reading
 // Pay, documents and people's details are never kept on the phone.
-const KEEP = new Set<Fn>(['ta_me', 'ta_schedule', 'ta_feed_channels', 'ta_feed', 'ta_inventory', 'ta_categories', 'ta_inbox', 'ta_time_entries', 'ta_prefs']);
+const KEEP = new Set<Fn>(['ta_me', 'ta_schedule', 'ta_feed_channels', 'ta_feed', 'ta_inventory', 'ta_categories', 'ta_inbox', 'ta_time_entries', 'ta_prefs', 'ct_sessions', 'ct_session', 'ct_results']);
 export interface Loaded<T> { data: T | null; error: string; loading: boolean; old: boolean; reload(): Promise<void>; set(v: T): void }
 export function useLoad<T, F extends Fn = Fn>(fn: F | null, args: Args<F> = {}, keep = true): Loaded<T> {
   const app = useApp(), key = fn ? `c:${fn}:${JSON.stringify(args)}` : '';

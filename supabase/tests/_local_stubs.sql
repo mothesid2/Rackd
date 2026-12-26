@@ -92,6 +92,8 @@ create table if not exists public.stock_movements_cloud (
   movement_uid uuid primary key, tenant_id uuid not null, location_id uuid, register_id text, product_id bigint, barcode text, sku text,
   delta integer not null, reason text not null, created_at timestamptz not null default now(), updated_at timestamptz not null default now(),
   cloud_id bigint generated always as identity);
+create table if not exists public.categories_cloud (
+  uid uuid not null, tenant_id uuid not null, name text not null, is_active boolean not null default true, register_id text, updated_at timestamptz not null default now(), primary key (tenant_id, uid));
 create table if not exists public.transactions_cloud (
   id bigint not null, tenant_id uuid not null, location_id uuid, register_id text not null default '', cashier_id integer, cashier_name text, customer_id integer,
   subtotal numeric(12,2) not null default 0, tax_rate numeric(6,4) not null default 0, tax_amount numeric(12,2) not null default 0,

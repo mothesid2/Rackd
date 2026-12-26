@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Clock, distance, withQueue } from '../src/clock.ts';
+import { countKey, Outbox, withAnswers, withChanges } from '../src/counts.ts';
 import { Offline, Refused, Session } from '../src/session.ts';
 
 const memory = () => { const m = new Map(); return { get: async (k) => m.get(k) ?? null, set: async (k, v) => { m.set(k, v); }, del: async (k) => { m.delete(k); }, keys: async (p) => [...m.keys()].filter((k) => k.startsWith(p)).sort(), clear: async () => m.clear() }; };
@@ -49,4 +50,16 @@ test('a switched-off account is signed out; no connection is not', async () => {
 test('a Wi-Fi sign-in page or a gateway error counts as offline', async () => {
   let page = '<html>Sign in to Wi-Fi</html>', code = 200; const w = app((u, b) => (b.action ? json(200, tokens(1, w)) : json(code, page))); await w.s.signIn('sign_in', {});
   await assert.rejects(w.s.rpc('ta_me', {}), Offline); code = 503; await assert.rejects(w.s.rpc('ta_me', {}), Offline);
+});
+
+test('count changes wait offline, go out in order, and one that is refused does not hold up the rest', async () => {
+  let online = false, refuse = ''; const sent = [], store = memory(), rpc = async (fn, a) => { if (!online) throw new Offline(); if (fn === refuse) throw new Refused('count_submitted', 400); sent.push([fn, a]); };
+  const entry = (units) => ({ fn: 'ct_entry', args: { p_session: 's', p_entries: [{ uid: 'e' + units, item: 'i', type: 'count', units, at: 'x' }] } }), o = new Outbox(store, rpc, 'phone');
+  assert.equal(await o.add(entry(1)), false); await o.add({ fn: 'ct_add_item', args: { p_session: 's', p_item: 'n', p_barcode: null, p_name: 'New' } }); await o.add(entry(2)); await o.add({ fn: 'ct_submit', args: { p_session: 's' } });
+  const c = withChanges({ uid: 's', status: 'generated', items: [{ uid: 'i', name: 'A', sort_index: 1, count: null, recount: null }] }, await o.queue('s')); assert.equal(c.status, 'review'); assert.equal(c.items[0].count, 2); assert.deepEqual([c.items[1].name, c.items[1].write_in, c.items[1].sort_index], ['New', true, 2]); assert.deepEqual(await o.queue('other'), []);
+  online = true; const later = new Outbox(store, rpc, 'phone'); await Promise.all([later.flush(), later.flush()]);          // the app was closed in between
+  assert.deepEqual(sent.map((x) => x[0]), ['ct_entry', 'ct_add_item', 'ct_entry', 'ct_submit']); assert.equal(sent[0][1].p_device, 'phone'); assert.equal((await later.queue()).length, 0);
+  await store.set(countKey('s'), { uid: 's', status: 'generated', items: [{ uid: 'i', sort_index: 1, count: null, recount: null }] }); await later.add(entry(9)); assert.equal((await store.get(countKey('s'))).items[0].count, 9); sent.pop();
+  refuse = 'ct_entry'; await assert.rejects(later.add(entry(3)), /count_submitted/); assert.equal((await later.queue()).length, 0); await Promise.all([later.add({ fn: 'ct_submit', args: { p_session: 's' } }), later.add({ fn: 'ct_submit', args: { p_session: 't' } })]); assert.equal(sent.length, 6);
+  const r = withAnswers({ items: [{ uid: 'i', answer: null }, { uid: 'j', answer: 'no' }] }, [{ fn: 'ct_answer', args: { p_session: 's', p_answers: [{ item: 'i', answer: 'yes', reason: 'x', note: null }, { item: 'j', answer: 'yes' }] } }]); assert.deepEqual(r.items.map((i) => i.answer), ['yes', 'no']);
 });

@@ -23,6 +23,7 @@ for (const dir of TARGETS) {
   fs.writeFileSync(path.join(dir, 'shared-ui-kit.css'), css);
   fs.writeFileSync(path.join(dir, 'shared-ui-kit.js'), js);
   fs.copyFileSync(path.join(root, 'shared-ui', 'pack-editor.js'), path.join(dir, 'pack-editor.js'));
+  fs.copyFileSync(path.join(root, 'shared-ui', 'counts-panel.js'), path.join(dir, 'counts-panel.js'));
   if (!dir.includes(path.join('src', 'renderer'))) fs.copyFileSync(path.join(root, 'shared-ui', 'team-panel.js'), path.join(dir, 'team-panel.js'));
   console.log(`synced -> ${path.relative(root, dir)}`);
 }

@@ -77,6 +77,11 @@ const SYNC_POLICY: Record<string, Policy> = {
   time_breaks: { ops: ['update'], cloudTable: 'time_breaks', scoped: true, conflictTarget: 'tenant_id,uid' },
   time_entry_edits: { ops: ['insert'], cloudTable: 'time_entry_edits', scoped: true, conflictTarget: 'tenant_id,uid' },
   daily_sales: { ops: ['update'], cloudTable: 'daily_sales_summary', scoped: true, conflictTarget: 'tenant_id,location_id,register_id,business_date' },
+  count_sessions: { ops: ['update'], cloudTable: 'count_sessions', scoped: true, conflictTarget: 'tenant_id,uid' },
+  count_session_items: { ops: ['insert'], cloudTable: 'count_session_items', scoped: true, conflictTarget: 'tenant_id,uid' },
+  count_entries: { ops: ['insert'], cloudTable: 'count_entries', scoped: true, conflictTarget: 'tenant_id,uid' },
+  count_reviews: { ops: ['insert'], cloudTable: 'count_reviews', scoped: true, conflictTarget: 'tenant_id,uid' },
+  count_adjustments: { ops: ['insert'], cloudTable: 'count_adjustments', scoped: true, conflictTarget: 'tenant_id,uid' },
   product_packs: { ops: ['insert', 'update'], cloudTable: 'product_packs', conflictTarget: 'tenant_id,uid' },
   product_qty_breaks: { ops: ['insert', 'update'], cloudTable: 'product_qty_breaks', conflictTarget: 'tenant_id,uid' },
 };
@@ -542,9 +547,10 @@ export function resyncAllTransactions(db: Database.Database = getDb()): number {
 export function enqueueStockMovement(
   productId: number,
   delta: number,
-  reason: 'sale' | 'manual' | 'receive' | 'return',
+  reason: 'sale' | 'manual' | 'receive' | 'return' | 'count',
   db: Database.Database = getDb(),
-  pack?: { uid: string; qty: number } | null
+  pack?: { uid: string; qty: number } | null,
+  count?: { uid: string; at: string }          // a count correction: known id and the time the item was counted
 ): boolean {
   if (!delta) return false;
   if (!Number.isInteger(delta)) throw new Error('Stock changes must be whole base units');
@@ -557,8 +563,8 @@ export function enqueueStockMovement(
       | { sku: string }
       | undefined)?.sku ?? null;
 
-  const movementUid = randomUUID();
-  const createdAt = new Date().toISOString();
+  const movementUid = count?.uid ?? randomUUID();
+  const createdAt = count?.at ?? new Date().toISOString();
   
   db.prepare(
     `INSERT INTO stock_movements (movement_uid, product_id, barcode, sku, delta, reason, register_id, created_at, pack_uid, pack_qty)
@@ -618,6 +624,8 @@ export function applyStockMovement(row: Record<string, unknown>, db: Database.Da
       new Date().toISOString(),
       local.id
     );
+    // the cloud's quantity comes from register snapshots, so send one after a count was applied elsewhere
+    if (row.reason === 'count') enqueueInventorySnapshot(local.id, 'manual', db);
   }
 }
 
@@ -1021,6 +1029,53 @@ export function applyRolePermission(row: Record<string, unknown>, db: Database.D
 registerPullSpec('time_breaks', { cloudTable: 'time_breaks', apply: applyTimeBreak });
 registerPullSpec('role_permissions', { cloudTable: 'role_permissions', scope: 'tenant', apply: applyRolePermission });
 registerPullSpec('staff_settings', { cloudTable: 'staff_settings', scope: 'tenant', apply: (row, db) => writeSetting('staff_settings', JSON.stringify(row), db) });
+
+// ---------------------------------------------------------------- counts (migration 026, cloud 106)
+const COUNT_TABLES = ['count_session_items', 'count_entries', 'count_reviews', 'count_adjustments'];
+export function enqueueCountRow(table: string, row: Record<string, unknown>, db: Database.Database = getDb()): boolean {
+  if (!isSupabaseConfigured() || !getLocationId(db)) return false;
+  const { snapshot_seq: _seq, ...rest } = row;
+  return enqueueSync(table, String(row.uid), 'insert', table === 'count_session_items' ? { ...rest, write_in: !!row.write_in, placeholder: !!row.placeholder } : rest, db);
+}
+export function enqueueCountSession(uid: string, db: Database.Database = getDb()): boolean {
+  if (!isSupabaseConfigured() || !getLocationId(db)) return false;
+  const r = db.prepare('SELECT * FROM count_sessions WHERE uid = ?').get(uid) as Record<string, unknown> | undefined;
+  return !!r && enqueueSync('count_sessions', uid, 'update', { ...r, options: JSON.parse(String(r.options || '{}')) }, db);
+}
+const COUNT_STATUS = ['generated', 'counting', 'review', 'cancelled', 'completed'];
+export function applyCountSession(row: Record<string, unknown>, db: Database.Database = getDb()): void {
+  const old = db.prepare('SELECT status FROM count_sessions WHERE uid = ?').get(row.uid) as { status: string } | undefined;
+  if (!old) {
+    db.prepare(`INSERT INTO count_sessions (uid, location_id, category_uid, category_name, status, options, generated_by, generated_by_name, generated_at, snapshot_taken_at, snapshot_register, approved_by, approved_by_name, approved_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...['uid', 'location_id', 'category_uid', 'category_name', 'status'].map((k) => row[k] ?? null), JSON.stringify(row.options ?? {}),
+      ...['generated_by', 'generated_by_name', 'generated_at', 'snapshot_taken_at', 'snapshot_register', 'approved_by', 'approved_by_name', 'approved_at'].map((k) => row[k] ?? null));
+  } else if (COUNT_STATUS.indexOf(String(row.status)) > COUNT_STATUS.indexOf(old.status)) {
+    db.prepare('UPDATE count_sessions SET status = ?, approved_by = ?, approved_by_name = ?, approved_at = ? WHERE uid = ?').run(row.status, row.approved_by ?? null, row.approved_by_name ?? null, row.approved_at ?? null, row.uid);
+  }
+}
+/** Count rows are written once and never change. */
+export function applyCountRow(table: string, row: Record<string, unknown>, db: Database.Database = getDb()): void {
+  if (!COUNT_TABLES.includes(table)) return;
+  const cols = (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name).filter((c) => c in row);
+  const isNew = db.prepare(`INSERT OR IGNORE INTO ${table} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...cols.map((c) => (typeof row[c] === 'boolean' ? Number(row[c]) : row[c] ?? null))).changes > 0;
+  if (!isNew) return;
+  if (table === 'count_session_items' && row.placeholder && row.barcode) {
+    (require('../counts') as typeof import('../counts')).addPlaceholder(db, { barcode: String(row.barcode), name: String(row.item_name), category: (row.category as string) ?? null });
+  }
+  // stock normally follows the movement, which is matched by barcode; an item without one is only known to the register that made the sheet
+  if (table === 'count_adjustments' && !row.barcode && row.session_uid) {
+    const mine = db.prepare('SELECT i.product_id FROM count_session_items i JOIN count_sessions s ON s.uid = i.session_uid WHERE i.uid = ? AND s.snapshot_register = ?').get(row.uid, getRegisterId(db)) as { product_id: number | null } | undefined;
+    if (mine?.product_id) db.prepare('UPDATE products SET stock_qty = MAX(0, stock_qty + ?), updated_at = ? WHERE id = ?').run(Number(row.delta_units) || 0, new Date().toISOString(), mine.product_id);
+  }
+}
+registerPullSpec('count_sessions', { cloudTable: 'count_sessions', apply: applyCountSession });
+for (const t of COUNT_TABLES) registerPullSpec(t, { cloudTable: t, apply: (row, db) => applyCountRow(t, row, db) });
+registerPullSpec('count_settings', { cloudTable: 'count_settings', scope: 'tenant', apply: (row, db) => writeSetting('count_settings', JSON.stringify({ thresholds: row.thresholds ?? {}, reasons: row.reasons ?? null }), db) });
+registerPullSpec('other_register_sales', { cloudTable: 'daily_sales_summary', apply: (row, db) => {
+  const p = (row.payload ?? {}) as { totals?: { net?: number }; by_category?: { category: string; revenue: number }[] };
+  db.prepare('INSERT OR REPLACE INTO other_register_sales (register_id, business_date, net, by_category) VALUES (?, ?, ?, ?)')
+    .run(String(row.register_id), String(row.business_date), Number(p.totals?.net) || 0, JSON.stringify((p.by_category ?? []).map((c) => ({ category: c.category, revenue: c.revenue }))));
+} });
 
 export function enqueueTimeBreak(uid: string, db: Database.Database = getDb(), deleted = false): boolean {
   if (!isSupabaseConfigured()) return false;

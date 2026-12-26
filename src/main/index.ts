@@ -34,6 +34,7 @@ import { registerLayoutHandlers } from './ipc/layout';
 import { registerPricingGroupHandlers } from './ipc/pricingGroups';
 import { registerCategoryHandlers } from './ipc/categories';
 import { registerPermissionHandlers } from './ipc/permissions';
+import { registerCountHandlers } from './ipc/counts';
 import { registerTimeClockHandlers } from './ipc/timeclock';
 import { registerStorefrontHandlers } from './ipc/storefront';
 import { registerActivationHandlers, isActivated } from './ipc/activation';
@@ -134,6 +135,7 @@ app.whenReady().then(() => {
   registerCategoryHandlers();
   registerPermissionHandlers();
   registerTimeClockHandlers();
+  registerCountHandlers();
   registerStorefrontHandlers();
 
   

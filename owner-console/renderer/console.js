@@ -659,21 +659,28 @@ function renderProducts() {
 }
 
 let teamHandle = null;
+let teamTab = null;
+function renderCounts() {
+  if (!currentTenant) { view.innerHTML = '<div class="card muted">No businesses yet — create one first.</div>'; return; }
+  view.innerHTML = '<div></div>';
+  teamHandle = RackdCountsPanel.mount(view.firstChild, { rpc: panelRpc(currentTenant), toast, sales: () => { teamTab = 'sales'; switchTab('team'); } });
+}
 function renderTeam() {
-  if (teamHandle) { teamHandle.unmount(); teamHandle = null; }
   if (!currentTenant) { view.innerHTML = '<div class="card muted">No businesses yet — create one first.</div>'; return; }
   const tenant = currentTenant;
   view.innerHTML = '<div></div>';
   teamHandle = RackdTeamPanel.mount(view.firstChild, {
-    rpc: panelRpc(tenant), toast, staffPlace: 'Business details',
+    rpc: panelRpc(tenant), toast, staffPlace: 'Business details', tab: teamTab,
     staffApp: async (action, args) => { const r = await window.owner.staffApp(tenant, action, args); if (!r.success) throw new Error(r.error || 'Failed'); return r.data; },
   });
+  teamTab = null;
 }
 
-const TABS = { team: renderTeam, products: renderProducts, business: renderBusinessDetail, businesses: renderBusinesses, orders: renderOrders, storefront: renderStorefront, publish: renderPublish };
+const TABS = { counts: renderCounts, team: renderTeam, products: renderProducts, business: renderBusinessDetail, businesses: renderBusinesses, orders: renderOrders, storefront: renderStorefront, publish: renderPublish };
 function switchTab(tab) {
   currentTab = tab;
   if (storefrontHandle && tab !== 'storefront') { storefrontHandle.unmount(); storefrontHandle = null; }
+  if (teamHandle) { teamHandle.unmount(); teamHandle = null; }
   document.querySelectorAll('.navbtn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   (TABS[tab] || renderBusinessDetail)();
 }

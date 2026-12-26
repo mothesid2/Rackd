@@ -87,6 +87,7 @@ async function renderOnlineStorefront() {
 function render() {
   if (sfHandle) { sfHandle.unmount(); sfHandle = null; }
   if (orderTimer) { clearInterval(orderTimer); orderTimer = null; }
+  if (teamHandle) { teamHandle.unmount(); teamHandle = null; }
   if (curTab === 'dashboard') return renderDashboard();
   if (curTab === 'inventory') return renderInventory();
   if (curTab === 'customers') return renderCustomers();
@@ -95,20 +96,27 @@ function render() {
   if (curTab === 'orders') return renderOrders();
   if (curTab === 'rebates') return renderRebates();
   if (curTab === 'staff') return renderStaff();
-  if (teamHandle) { teamHandle.unmount(); teamHandle = null; }
+  if (curTab === 'counts') return renderCounts();
   if (curTab === 'team') return renderTeam();
   if (curTab === 'timesheets') return renderTimesheet();
   if (curTab === 'customization') return renderCustomization();
 }
 
 
+function renderCounts() {
+  view.innerHTML = '<div></div>';
+  teamHandle = RackdCountsPanel.mount(view.firstChild, { rpc: panelRpc, toast, location: currentStoreId || null, sales: () => { teamTab = 'sales'; document.querySelector('.navbtn[data-tab="team"]').click(); } });
+}
+
 let teamHandle = null;
+let teamTab = null;
 function renderTeam() {
   view.innerHTML = '<div></div>';
   teamHandle = RackdTeamPanel.mount(view.firstChild, {
-    rpc: panelRpc, toast,
+    rpc: panelRpc, toast, tab: teamTab,
     staffApp: async (action, args) => { const r = await window.portal.staffApp(action, args); if (!r.success) throw new Error(r.error || 'Failed'); return r.data; },
   });
+  teamTab = null;
 }
 
 const TS_ERRORS = { reason_required: 'Give a reason for the change', forbidden: 'You do not have permission to change time entries', cannot_edit_own_time: 'Someone else has to change your own time', out_before_in: 'Clock-out has to be after clock-in', in_the_future: 'That time is in the future', overlaps_entry: 'This overlaps another shift', location_required: 'Choose a store first' };

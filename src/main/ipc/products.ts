@@ -5,7 +5,8 @@ import { nowCT, getBusinessTZ } from '../utils/time';
 import { getCurrentSession } from './auth';
 import { assertWritable } from '../supabase/licenseCheck';
 import { enqueueInventorySnapshot, enqueueStockMovement } from '../supabase/sync';
-import { requirePermission, costsHidden } from '../permissions';
+import { recordStockLoss } from '../counts';
+import { requirePermission, costsHidden, getEmployee } from '../permissions';
 import { barcodeOwner, findByBarcode, listPacks, moveToBarcode, withPacks } from '../packs';
 import { packsToOrder } from '../../shared/packs';
 
@@ -248,7 +249,7 @@ export function registerProductHandlers(): void {
     }
   });
 
-  ipcMain.handle('products:adjustStock', async (_event, id: number, delta: number, _reason: string, override?: string, pack?: { uid: string; qty: number } | null) => {
+  ipcMain.handle('products:adjustStock', async (_event, id: number, delta: number, reason: string | { code: string; note?: string }, override?: string, pack?: { uid: string; qty: number } | null) => {
     try {
       const w = assertWritable('inventory_edit'); if (!w.ok) return { success: false, error: w.error };
       if (!Number.isInteger(delta) || !delta) return { success: false, error: 'Enter a whole number of units' };
@@ -263,6 +264,8 @@ export function registerProductHandlers(): void {
         enqueueInventorySnapshot(id, 'manual', db);
         
         enqueueStockMovement(id, delta, 'manual', db, pack ?? null);
+        const s = getCurrentSession(), by = s?.userId ? getEmployee(db, s.userId) : null;
+        if (reason && typeof reason === 'object') recordStockLoss(db, { uid: by?.uid ?? '', name: by?.name ?? '' }, id, delta, reason.code, reason.note ?? null);
       })();
       return { success: true };
     } catch (err) {

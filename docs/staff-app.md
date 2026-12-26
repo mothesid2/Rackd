@@ -12,6 +12,7 @@ Rackd Staff is the app for people who work at a store: clock in and out, hours, 
 | `supabase/functions/staff-app` | Sign-in, invites, documents, photos, account deletion, push |
 | `src/shared` | Pay, permissions, sales and stock rules used by the register, portals and app |
 | `shared-ui/team-panel.js` | The Team tab of the Manager Portal and the Owner Console |
+| `shared-ui/counts-panel.js` | Counts and shrink on the register and in both portals. See `docs/counts.md` |
 
 ## Run it here
 
@@ -74,6 +75,9 @@ Automatic tests cannot cover these. Run them on an iPhone (oldest and newest iOS
 | Clock in, airplane mode, break, close the app, reopen, go online: each event arrives once | | | | |
 | Face ID or fingerprint, then passcode instead, before pay and documents | | | | |
 | Scan a barcode; refuse the camera, type it instead | | | | |
+| Scan a count sheet with the camera app and in the app: the right count opens | | | | |
+| Enter a count in airplane mode, close the app, reopen, go online: stock changes once | | | | |
+| Print or share a count sheet to a real printer | | | | |
 | Take and pick a photo for the feed | | | | |
 | Push arrives for a shift, low stock and a post; tapping opens the right screen | | | | |
 | Android: the channels Shifts, Stock alerts, Team feed can be switched off one by one | n/a | n/a | | |
@@ -87,6 +91,6 @@ Automatic tests cannot cover these. Run them on an iPhone (oldest and newest iOS
 ## Good to know
 
 - Pay and tax documents ask for a password or the phone's own check every time, valid for about 9 minutes, and are never kept on the phone.
-- Tokens are in the Keychain or Keystore-backed storage. The local database (time, schedule, stock names) is not encrypted by the app and is left out of Android backups.
+- Tokens are in the Keychain or Keystore-backed storage. The local database (time, schedule, stock names, and for managers count results with costs) is not encrypted by the app and is left out of Android backups.
 - Crash details go to the function's log without names, emails or addresses. No analytics or crash service is included.
 - Work weeks for overtime start on the weekday of the pay period's first day. For semimonthly and monthly pay they start on Monday. A shift past midnight counts for each day it touches.

@@ -1,8 +1,10 @@
 import { Page, useApp } from '../app';
 import { Channels, Feed, Reports } from './feed';
 import { People, Sales, TeamHours } from './lead';
+import { Count, Counts } from './counts';
 import { DeleteAccount, Document, Documents, Inbox, More, Settings } from './more';
 import { ScheduleScreen } from './schedule';
+import { Shrink } from './shrink';
 import { Stock, StockItem } from './stock';
 import { Time } from './time';
 
@@ -14,6 +16,8 @@ export function screen(path: string) {
     case 'schedule': return <ScheduleScreen trades={a[1] === 'trades'} />;
     case 'feed': return a[1] === 'reports' ? <Reports /> : a[1] ? <Feed key={a[1]} id={a[1]} /> : <Channels />;
     case 'inventory': return a[2] ? <StockItem loc={a[1]} code={a[2]} /> : <Stock level={query.get('level') ?? ''} />;
+    case 'counts': return a[1] ? <Count key={a[1]} uid={a[1].toLowerCase()} /> : <Counts />;
+    case 'shrink': return <Shrink />;
     case 'more': return <More />;
     case 'inbox': return <Inbox />;
     case 'documents': return a[1] ? <Document id={a[1]} name={query.get('name') ?? 'Tax document'} /> : <Documents />;

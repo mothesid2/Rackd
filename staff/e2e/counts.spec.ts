@@ -1,0 +1,66 @@
+// Counts and shrink: on the phone, and in the panel the portals and the register share.
+import { readFileSync } from 'node:fs';
+import { expect, test, type Browser, type Page } from './site';
+
+const T = 'de300000-0000-4000-8000-000000000001', SHOTS = process.env.SHOTS, REVIEW = 'de300000-0000-4000-8000-0000000000c2', PRINTED = 'de300000-0000-4000-8000-0000000000c3', file = (f: string) => readFileSync(new URL('../../' + f, import.meta.url), 'utf8');
+const sql = async (page: Page, q: string, p: unknown[] = []) => (await page.request.post('/dev/sql', { data: { q, p } })).json();
+async function as(browser: Browser, who: 'employee' | 'manager' | 'owner'): Promise<Page> {
+  const page = await (await browser.newContext()).newPage(); page.on('pageerror', (e) => { throw e; }); await page.addInitScript(() => { navigator.canShare = () => false; });          // the system's share window cannot be driven from here
+ 
+  await page.goto('/'); await page.getByLabel('Email').fill(`${who}.demo@r4ckd.net`); await page.getByLabel('Password').fill('demo password'); await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Time', level: 1 })).toBeVisible(); return page;
+}
+const open = async (p: Page, name: string) => { await p.getByRole('navigation').getByRole('button', { name: 'More' }).click(); await p.getByRole('button', { name }).click(); };
+const shot = async (p: Page, name: string) => { if (SHOTS) { await p.waitForTimeout(300); await p.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true }); } };
+
+test('an employee sees no counts and no shrink', async ({ browser }) => {
+  const e = await as(browser, 'employee'), seen: string[] = []; e.on('request', (r) => { if (r.url().includes('/ct_')) seen.push(r.url()); });
+  await e.getByRole('navigation').getByRole('button', { name: 'More' }).click(); for (const n of ['Counts', 'Shrink']) await expect(e.getByRole('button', { name: n })).toHaveCount(0);
+  for (const u of ['/counts', `/counts/${REVIEW}`, '/shrink']) { await e.goto(u); await expect(e.getByText('You do not have access to this.').first()).toBeVisible(); } expect(seen).toEqual([]);
+});
+test('a manager enters a count without a connection and answers it; stock changes once', async ({ browser }) => {
+  const m = await as(browser, 'manager'), blind: string[] = []; m.on('response', async (r) => { if (/ct_(session|generate|entry)$/.test(r.url())) blind.push(await r.text().catch(() => '')); });
+  await open(m, 'Counts'); await expect(m.getByRole('button', { name: /Phone accessories.*Printed/ })).toBeVisible(); await shot(m, 'staff-counts'); await m.waitForTimeout(600);
+  await m.context().setOffline(true); await m.getByRole('button', { name: /Phone accessories/ }).click();
+  const field = (n: string) => m.getByLabel(n, { exact: true }); await expect(m.getByRole('heading', { name: 'Vendor: Northline Mobile' })).toBeVisible();
+  const order = await m.locator('.counted b').allInnerTexts(); expect(order).toEqual(['Car Phone Mount', 'Charging Cable 6 ft', 'USB-C Charger 20 W', 'Wired Earbuds', 'Screen Cleaning Kit']);
+  await field('Count, Car Phone Mount, units').fill('6'); await field('Count, Car Phone Mount, units').press('Enter'); await expect(m.locator(':focus')).toHaveAttribute('aria-label', /Count, Charging Cable/);
+  await field('Count, Wired Earbuds, units').fill('15'); await field('Count, Screen Cleaning Kit, units').fill('0'); await field('Count, USB-C Charger 20 W, units').fill('20'); await field('Recount, USB-C Charger 20 W, units').fill('21'); await field('Recount, USB-C Charger 20 W, units').press('Enter');
+  await expect(m.getByText(/count changes are saved on this phone/)).toBeVisible(); await shot(m, 'staff-count-entry');
+  await m.getByRole('button', { name: 'Add an item that is not on the sheet' }).click(); await m.getByLabel(/Name of the new item/).fill('Mystery Adapter'); await m.getByRole('button', { name: 'Add as new item' }).click(); await field('Count, Mystery Adapter, units').fill('3'); await field('Count, Mystery Adapter, units').blur();
+  await m.getByRole('button', { name: 'Submit for review' }).click(); await expect(m.getByText('1 of 6 items have no count')).toBeVisible(); await m.getByRole('button', { name: 'Submit', exact: true }).click(); await expect(m.getByText('The results show up when you are online')).toBeVisible();
+  await m.context().setOffline(false); await expect(m.getByText('4 of 5 counted items are off')).toBeVisible({ timeout: 15_000 }); expect(blind.length).toBeGreaterThan(0); expect(blind.join()).not.toMatch(/expected|cost|price|difference/); await shot(m, 'staff-count-results');
+  const stock = async (n: string) => (await sql(m, 'select quantity from inventory_cloud where tenant_id = $1 and name = $2', [T, n]))[0]?.quantity;
+  await expect(m.getByRole('button', { name: /USB-C Charger.*Expected 22, counted 21/ })).toBeVisible(); await m.getByRole('button', { name: /USB-C Charger/ }).click(); await m.getByLabel('Reason (optional)').selectOption('miscount'); await shot(m, 'staff-count-answer'); await m.getByRole('button', { name: 'Yes, set to 21' }).click(); await expect(m.getByText('Inventory is updated.')).toBeVisible(); expect(await stock('USB-C Charger 20 W')).toBe(21);
+  await m.context().setOffline(true); await m.getByRole('button', { name: /Car Phone Mount/ }).click(); await m.getByRole('button', { name: 'Yes, set to 6' }).click(); await expect(m.getByText('It is sent when you are online.')).toBeVisible(); await expect(m.getByRole('button', { name: /Car Phone Mount/ })).toHaveCount(0); await m.context().setOffline(false); await expect(m.getByText(/count change is saved/)).toBeHidden({ timeout: 15_000 }); expect(await stock('Car Phone Mount')).toBe(6);
+  await m.getByRole('button', { name: /^No to all/ }).click(); await m.getByRole('button', { name: 'No to all', exact: true }).click(); await expect(m.getByText('Finished by Marcus Reed')).toBeVisible();
+  expect((await sql(m, "select count(*)::int n from stock_movements_cloud where tenant_id = $1 and reason = 'count'", [T]))[0].n).toBe(2); expect((await sql(m, 'select count(*)::int n from count_reviews where session_uid = $1', [PRINTED]))[0].n).toBe(4);
+});
+test('a sheet made on the phone, and shrink that equals the corrections', async ({ browser }) => {
+  const m = await as(browser, 'manager'); await open(m, 'Counts'); await m.getByRole('button', { name: 'Generate a sheet' }).click(); await m.getByLabel('Category').selectOption('Snacks'); await m.getByLabel('Store').selectOption({ label: 'Main Street' }); await m.getByRole('button', { name: 'Generate', exact: true }).click(); await expect(m.getByText('is ready')).toBeVisible();
+  const [d] = await Promise.all([m.waitForEvent('download'), m.getByRole('button', { name: 'Save as PDF' }).click()]), pdf = readFileSync(await d.path(), 'latin1'); expect(pdf.startsWith('%PDF-1.4')).toBe(true); expect(pdf).toContain('VENDOR: Prairie Snack Co'); const printed = [...pdf.matchAll(/\(((?:\\.|[^\\()])*)\) Tj/g)].map((x) => x[1]).join('|'); expect(printed).toContain('Trail Mix'); expect(printed).not.toMatch(/\$|2\.35|4\.99/);
+  await m.getByRole('button', { name: 'Close' }).click(); await expect(m.getByRole('heading', { name: 'Snacks', level: 1 })).toBeVisible(); await expect(m.getByLabel('Count, Granola Bar, Honey, Box of 24', { exact: true })).toBeVisible();
+  await open(m, 'Shrink'); await m.getByRole('button', { name: 'Year' }).click(); await expect(m.getByText('net shrink at cost')).toBeVisible(); await shot(m, 'staff-shrink');
+  const year = new Date().getFullYear(), units = (await sql(m, "select coalesce(-sum(delta_units), 0)::int n from count_adjustments where tenant_id = $1 and posted_at >= $2", [T, `${year}-01-01T06:00:00Z`]))[0].n; await expect(m.getByText(`net shrink at cost, ${units} units`)).toBeVisible();
+  const [c] = await Promise.all([m.waitForEvent('download'), m.getByRole('button', { name: 'Export CSV' }).click()]); expect(readFileSync(await c.path(), 'utf8')).toContain('Net shrink'); expect(await m.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+test('the shared panel: limits, results, entry, print and shrink', async ({ browser, site }) => {
+  const page = await (await browser.newContext({ viewport: { width: 1360, height: 900 } })).newPage(), errors: string[] = []; page.on('pageerror', (e) => errors.push(e.message)); await page.goto(site + '/privacy.html');
+  await page.setContent(`<html><head><base href="${site}/"><style>${file('owner-console/renderer/app.css')}</style></head><body><div class="shell" style="display:block;height:100vh;overflow:auto"><div class="content" id="view"></div></div><div id="said" role="status"></div></body></html>`);
+  await page.addScriptTag({ content: file('owner-console/renderer/rackd-core.js') }); await page.addScriptTag({ content: file('owner-console/renderer/counts-panel.js') });
+  await page.evaluate(async () => {
+    const post = async (u: string, b: object, t = 'x') => { const r = await fetch(u, { method: 'POST', headers: { authorization: `Bearer ${t}` }, body: JSON.stringify(b) }), d = await r.json(); if (!r.ok) throw new Error(d.message || d.error); return d; }, t = (await post('/functions/v1/staff-app', { action: 'sign_in', email: 'owner.demo@r4ckd.net', password: 'demo password', device_id: 'panel' })).access_token;
+    (window as any).RackdCountsPanel.mount(document.getElementById('view'), { rpc: (n: string, a: object) => post(`/rest/v1/rpc/${n}`, a, t), sales: () => undefined, toast: (m: string) => { document.getElementById('said')!.textContent = m; } });
+  });
+  const pic = async (n: string) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/panel-counts-${n}.png` }); };
+  await page.getByRole('tab', { name: 'Limits and reasons' }).click(); await page.getByLabel('Limit for Snacks').fill('1.5'); await page.getByLabel('Transfer not recorded').uncheck(); await page.getByLabel(/Your own reasons/).fill('Samples'); await page.getByRole('button', { name: 'Save' }).click(); await expect(page.locator('#said')).toHaveText('Saved'); await pic('limits');
+  await page.getByRole('tab', { name: 'Counts' }).click(); await page.getByLabel('Scan the code on a printed sheet').fill(`https://staff.r4ckd.net/counts/${REVIEW}`); await page.keyboard.press('Enter'); await expect(page.getByText('Update system inventory to the counted number?')).toBeVisible(); await pic('results');
+  const row = page.getByRole('row', { name: /Dark Chocolate|Granola|Pretzels|Trail Mix/ }).filter({ has: page.getByRole('button', { name: /^Yes, update/ }) }), n = await row.count(); expect(n).toBeGreaterThan(1); await expect(row.first().getByLabel('Reason')).toContainText('Samples'); await expect(row.first().getByLabel('Reason')).not.toContainText('Transfer');
+  await row.first().getByLabel('Reason').selectOption('Samples'); await row.first().getByRole('button', { name: /^Yes/ }).click(); await expect(page.locator('#said')).toHaveText('1 item updated'); await page.getByRole('button', { name: /^Yes to all/ }).click(); await page.getByRole('dialog').getByRole('button', { name: 'Yes to all' }).click(); await expect(page.getByText('Every difference has an answer.')).toBeVisible();
+  await page.getByRole('button', { name: 'All counts' }).click(); await page.getByRole('button', { name: 'Generate a count sheet' }).click(); await page.getByRole('dialog').getByLabel('Category').selectOption('Snacks'); await page.getByRole('dialog').getByLabel('Store').selectOption({ label: 'Main Street' }); await page.getByRole('button', { name: 'Generate', exact: true }).click(); await expect(page.getByText('is ready.')).toBeVisible(); await pic('ready');
+  await page.evaluate(() => { const add = document.body.appendChild.bind(document.body); (window as any).printed = 0; document.body.appendChild = ((n: any) => { if (n.tagName === 'IFRAME') n.addEventListener('load', () => { n.contentWindow.print = () => { (window as any).printed = n.contentDocument.querySelectorAll('svg').length; }; }, { capture: true }); return add(n); }) as any; });
+  const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('dialog').getByRole('button', { name: 'Save as PDF' }).click()]); expect(d.suggestedFilename()).toMatch(/^count-snacks-\w{8}\.pdf$/); await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('button', { name: 'Snacks' }).first().click(); await page.getByLabel('Count, Granola Bar, Honey, Box of 24', { exact: true }).fill('2'); await page.getByLabel('Count, Granola Bar, Honey, loose units', { exact: true }).fill('5'); await page.keyboard.press('Enter'); await expect(page.getByText('Saved.', { exact: true })).toBeVisible(); await pic('entry');
+  expect((await sql(page, "select counted_base_units n from count_entries where tenant_id = $1 order by entered_at desc limit 1", [T]).catch(() => [{ n: -1 }]))[0].n).toBe(53);
+  await page.getByRole('tab', { name: 'Shrink' }).click(); await expect(page.getByText('net shrink at cost')).toBeVisible(); await page.getByLabel('Break down by').selectOption('reason'); await expect(page.getByRole('cell', { name: 'Samples' })).toBeVisible(); await pic('shrink'); expect(errors).toEqual([]);
+});

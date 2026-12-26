@@ -36,6 +36,9 @@ const order = [
   'down/104_down.sql',
   'migrations/104_team_identity_time_pay.sql',
   'migrations/105_team_schedule_feed_alerts.sql',
+  'migrations/106_counts_shrink.sql',
+  'down/106_down.sql',
+  'migrations/106_counts_shrink.sql',
 ];
 
 // Each group runs on its own copy of the migrated database, so one group's data or caught errors never reach another.
@@ -45,6 +48,7 @@ const groups = [
   ['tests/storefront_manager_tests.sql'],
   ['tests/packs_tests.sql'],
   ['tests/team_tests.sql'],
+  ['tests/counts_tests.sql'],
   ['seed/staff_demo.sql', 'seed/staff_demo.sql'],                    // twice: running it again must work
   // demo seed: create, verify, remove, verify
   ['seed/onboarding_demo.sql', 'tests/seed_demo_check.sql', 'seed/onboarding_demo_cleanup.sql', 'tests/seed_demo_cleaned_check.sql'],

@@ -1,0 +1,32 @@
+// What went missing: approved count corrections plus stock removed with a loss reason. Never about a person.
+import { useState } from 'react';
+import { overLimit, shrinkBefore, shrinkCsv, shrinkRange, summarizeShrink, type ShrinkGroup, type ShrinkLine, type ShrinkSales } from '../../../src/shared/counts.ts';
+import { addDays, localDate } from '../../../src/shared/pay.ts';
+import { layoutShrink, sheetPdf } from '../../../src/shared/sheet.ts';
+import { dateLabel, day, Do, Field, Page, Row, State, time, useApp, useLoad } from '../app';
+import { shareBytes, usd, type Listed } from './counts';
+import { saveCsv } from './lead';
+
+type Period = 'today' | 'week' | 'month' | 'year' | 'custom';
+const BY = [['category', 'Category'], ['vendor', 'Vendor'], ['reason', 'Reason'], ['weekday', 'Day of week'], ['shift', 'Time of day']] as const;
+export function Shrink() {
+  const app = useApp(), { me } = app, ok = app.can('view_shrink'), today = localDate(Date.now(), me.timezone), [period, setPeriod] = useState<Period>('month'), [from, setFrom] = useState(addDays(today, -29)), [to, setTo] = useState(today), [loc, setLoc] = useState(''), [by, setBy] = useState<(typeof BY)[number][0]>('category');
+  const last = to < from ? from : to, r = period === 'custom' ? { from, to: addDays(last, 1), before: addDays(from, -Math.round((Date.parse(last) - Date.parse(from)) / 864e5) - 1) } : shrinkRange(period, today), b = shrinkBefore(r);
+  const l = useLoad<{ timezone: string; lines: ShrinkLine[]; sales: ShrinkSales[]; open_counts: number; flagged: { barcode: string; name: string }[]; thresholds: Record<string, number> }>(ok ? 'ct_shrink' : null, { p_from: b.from, p_to: r.to, p_location: loc || null }, false), counts = useLoad<Listed[]>(ok ? 'ct_sessions' : null, { p_location: loc || null, p_limit: 10 }, false);
+  if (!ok) return <Page title="Shrink" back><p className="note bad" role="alert">You do not have access to this.</p></Page>;
+  const d = l.data, s = d && summarizeShrink(d.lines, d.sales, r.from, r.to, d.timezone), p = d && summarizeShrink(d.lines, d.sales, b.from, b.to, d.timezone), span = (x: { from: string; to: string }) => { const f = dateLabel(x.from, { month: 'short', day: 'numeric' }), e = dateLabel(addDays(x.to, -1), { month: 'short', day: 'numeric' }); return f === e ? f : `${f} to ${e}`; };
+  const diff = s && p ? Math.round((s.cost - p.cost) * 100) / 100 : 0, line = (k: string, v: string, strong = false) => <div key={k} className={strong ? 'strong' : ''}><dt>{k}</dt><dd>{v}</dd></div>, rows = (g: ShrinkGroup[]) => g.map((x) => line(x.key, `${x.units} units, ${usd(x.cost)}${x.percent == null ? '' : `, ${x.percent}%`}`)), name = `shrink-${r.from}-to-${addDays(r.to, -1)}`;
+  return <Page title="Shrink" back><div className="filters">{([['today', 'Today'], ['week', 'Week'], ['month', 'Month'], ['year', 'Year'], ['custom', 'Dates']] as [Period, string][]).map(([k, t]) => <button key={k} className={`chip narrow ${k === period ? 'on' : ''}`} aria-pressed={k === period} onClick={() => setPeriod(k)}>{t}</button>)}
+      {me.locations.length > 1 && <select aria-label="Store" value={loc} onChange={(e) => setLoc(e.target.value)}><option value="">All stores</option>{me.locations.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select>}</div>
+    {period === 'custom' && <div className="two"><Field label="From"><input type="date" value={from} max={today} onChange={(e) => e.target.value && setFrom(e.target.value)} /></Field><Field label="To"><input type="date" value={to} max={today} onChange={(e) => e.target.value && setTo(e.target.value)} /></Field></div>}
+    <State of={l}>{d && s && p && <>
+      <section className="card"><p className="small">{span(r)}</p><p className="clock-time">{usd(s.cost)}<small>net shrink at cost, {s.units} units{s.percent != null && `, ${s.percent}% of sales`}</small></p>
+        <dl className="sum">{line('Short', `${s.short_units} units, ${usd(s.short_cost)}`)}{line('Over', `${s.over_units} units, ${usd(s.over_cost)}`)}{line('Sales', usd(s.sales))}</dl><p>{diff ? `${usd(Math.abs(diff))} ${diff > 0 ? 'more' : 'less'} than` : 'The same as'} {span(b)}{b.from.slice(0, 4) !== r.from.slice(0, 4) && `, ${b.from.slice(0, 4)}`}.</p></section>
+      {period === 'month' && overLimit(s, d.thresholds).map((g) => <p className="note bad" role="status" key={g.key}>{g.key} is at {g.percent}% of its sales this month. The limit is {g.limit}%.</p>)}
+      <section className="card"><Field label="Break down by"><select value={by} onChange={(e) => setBy(e.target.value as typeof by)}>{BY.map(([k, t]) => <option key={k} value={k}>{t}</option>)}</select></Field>{s[by].length ? <dl className="sum">{rows(s[by])}</dl> : <p className="small">Nothing was recorded in this period.</p>}</section>
+      {s.items.length > 0 && <section className="card"><h2>Items with the most shrink</h2><dl className="sum">{rows(s.items)}</dl></section>}
+      <section className="stack"><h2>Last counts</h2><p className="small">{d.open_counts === 1 ? '1 count is' : `${d.open_counts} counts are`} not finished.</p><div className="list">{counts.data?.map((c) => <Row key={c.uid} to={`/counts/${c.uid}`} title={c.category} sub={[c.status === 'completed' ? (c.off == null ? 'Done' : c.off ? `${c.off} off, ${usd(c.net_cost ?? 0)}` : 'All match') : c.status === 'cancelled' ? 'Cancelled' : 'Not finished', c.approved_by_name && `finished by ${c.approved_by_name}`, `${day(c.generated_at, me.timezone)} ${time(c.generated_at, me.timezone)}`].filter(Boolean).join(', ')} />)}</div></section>
+      {d.flagged.length > 0 && <section className="card"><h2>Added during a count, to finish</h2><p>{d.flagged.map((f) => f.name).join(', ')}. Set a price, cost and vendor on the register.</p></section>}
+      <div className="buttons"><Do kind="btn quiet" run={() => saveCsv(app, `${name}.csv`, shrinkCsv(s, r.from, addDays(r.to, -1)))}>Export CSV</Do><Do kind="btn quiet" run={() => shareBytes(app, `${name}.pdf`, sheetPdf(layoutShrink(s, 'Shrink', `${span(r)}${loc ? `, ${me.locations.find((x) => x.id === loc)?.name}` : ''}`, `Made ${day(Date.now(), me.timezone)} by ${me.name}`)), 'application/pdf')}>Save as PDF</Do></div>
+      <p className="small">Approved count corrections plus stock removed as damaged, expired, theft, write-off or vendor shortage. Voids, refunds and drawer openings are not part of it.</p>{app.can('view_sales_audit') && <button className="link" onClick={() => app.go('/sales')}>See voids and refunds in the sales audit</button>}</>}</State></Page>;
+}

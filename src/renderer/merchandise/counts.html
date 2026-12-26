@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>rackd POS — Counts and Shrink</title>
+  <link rel="stylesheet" href="../shared.css" />
+  <link rel="stylesheet" href="../shared-ui-kit.css" />
+  <style>.page-layout { padding: 24px; padding-bottom: 72px; }</style>
+</head>
+<body>
+  <div class="page-layout">
+    <div class="page-header">
+      <button class="btn btn-back" onclick="leave()">Back</button>
+      <h1 class="page-title">Counts and Shrink</h1>
+    </div>
+    <div id="panel"></div>
+  </div>
+  <div class="status-bar"><div class="status-left" id="status-left"></div><div class="status-right" id="status-right"></div></div>
+  <script src="../shared.js"></script>
+  <script src="../shared-ui-kit.js"></script>
+  <script src="../rackd-core.js"></script>
+  <script src="../counts-panel.js"></script>
+  <script>
+    const rpc = async (name, args) => { const r = await window.api.countsRpc(name, args); if (!r.success) throw new Error(r.error || 'Failed'); return r.data; };
+    const start = JSON.parse(sessionStorage.getItem('counts') || '{}'); sessionStorage.removeItem('counts');
+    const panel = RackdCountsPanel.mount(document.getElementById('panel'), { rpc, register: true, view: start.view, open: start.open, toast: (text, bad) => showToast(text, bad ? 'error' : 'success') });
+    async function leave() { if (await panel.leave()) navigate('merchandise'); }
+  </script>
+</body>
+</html>

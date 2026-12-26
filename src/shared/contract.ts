@@ -1,5 +1,16 @@
 // Written by `npm run contract` from the cloud migrations. Do not edit. `npm run test:sql` fails when it is out of date.
 export const FUNCTIONS = {
+  ct_add_item: ['p_session', 'p_item', 'p_barcode', 'p_name'],
+  ct_answer: ['p_session', 'p_answers', 'p_device'],
+  ct_cancel: ['p_session'],
+  ct_entry: ['p_session', 'p_entries', 'p_device'],
+  ct_generate: ['p_session', 'p_location', 'p_category', 'p_options'],
+  ct_results: ['p_session'],
+  ct_session: ['p_session'],
+  ct_sessions: ['p_location', 'p_limit'],
+  ct_settings_save: ['p_thresholds', 'p_reasons'],
+  ct_shrink: ['p_from', 'p_to', 'p_location'],
+  ct_submit: ['p_session'],
   ta_account_delete: [],
   ta_account_set: ['p_employee', 'p_active'],
   ta_block: ['p_employee', 'p_blocked'],
@@ -61,7 +72,13 @@ export const FUNCTIONS = {
   ta_uid: [],
 } as const;
 export const TABLES = {
-  daily_sales_summary: ['business_date', 'created_at', 'location_id', 'payload', 'register_id', 'tenant_id', 'updated_at'],
+  count_adjustments: ['barcode', 'category', 'cloud_id', 'counted_at', 'counted_units', 'created_at', 'delta_units', 'item_name', 'location_id', 'note', 'posted_at', 'posted_by', 'posted_by_name', 'product_id', 'reason_code', 'register_id', 'session_uid', 'source', 'tenant_id', 'uid', 'unit_cost', 'unit_price', 'updated_at', 'vendor'],
+  count_entries: ['cloud_id', 'counted_base_units', 'created_at', 'device_id', 'entered_at', 'entered_by', 'entered_by_name', 'entry_type', 'item_uid', 'location_id', 'register_id', 'session_uid', 'source', 'tenant_id', 'uid', 'updated_at'],
+  count_reviews: ['answer', 'answered_at', 'answered_by', 'answered_by_name', 'cloud_id', 'counted', 'created_at', 'delta', 'device_id', 'expected', 'item_uid', 'location_id', 'note', 'reason_code', 'register_id', 'session_uid', 'source', 'tenant_id', 'uid', 'updated_at'],
+  count_session_items: ['barcode', 'category', 'cloud_id', 'created_at', 'expected_base_units_at_snapshot', 'item_name', 'location_id', 'pack_name', 'pack_units', 'placeholder', 'product_id', 'register_id', 'session_uid', 'snapshot_at', 'sort_index', 'tenant_id', 'uid', 'unit_cost_snapshot', 'unit_price_snapshot', 'updated_at', 'vendor', 'write_in'],
+  count_sessions: ['approved_at', 'approved_by', 'approved_by_name', 'category_name', 'category_uid', 'cloud_id', 'created_at', 'generated_at', 'generated_by', 'generated_by_name', 'location_id', 'options', 'register_id', 'snapshot_register', 'snapshot_taken_at', 'status', 'tenant_id', 'uid', 'updated_at'],
+  count_settings: ['cloud_id', 'created_at', 'reasons', 'tenant_id', 'thresholds', 'updated_at'],
+  daily_sales_summary: ['business_date', 'cloud_id', 'created_at', 'location_id', 'payload', 'register_id', 'tenant_id', 'updated_at'],
   employee_permissions_cloud: ['cleared', 'employee_uid', 'is_granted', 'location_id', 'permission_key', 'tenant_id', 'uid', 'updated_at'],
   inventory_cloud: ['adjustment_reason', 'age_restricted', 'barcode', 'category', 'cloud_id', 'cost', 'created_at', 'id', 'is_active', 'location_id', 'name', 'price', 'product_id', 'quantity', 'register_id', 'reorder_point', 'sku', 'tenant_id', 'updated_at', 'vendor'],
   product_packs: ['barcode', 'cloud_id', 'cost', 'created_at', 'inner_pack_uid', 'inner_qty', 'is_active', 'is_default_receiving', 'is_sellable', 'name', 'price', 'product_barcode', 'sort_order', 'tenant_id', 'uid', 'units_per_pack', 'updated_at'],

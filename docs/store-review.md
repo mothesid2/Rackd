@@ -27,13 +27,13 @@ Load `supabase/seed/staff_demo.sql` with your own password at the top, then ente
 | Manager | manager.demo@r4ckd.net |
 | Owner | owner.demo@r4ckd.net |
 
-The demo business, "Main Street" and "Lakeside", sells snacks, drinks and phone accessories.
+The demo business, "Main Street" and "Lakeside", sells snacks, drinks and phone accessories. It has one finished count, one waiting for answers and one printed sheet.
 
 ## Review notes (paste this)
 
 > Rackd Staff is the companion app for people who work at retail businesses that use the Rackd point of sale. It covers timekeeping, scheduling, inventory and team communication. Accounts are created by the employer, so there is no public sign-up. There are no purchases, prices or subscriptions in the app, and customers do not use it.
 >
-> Sign in with the demo accounts. Employee: clock in and out (Time), hours and estimated pay, schedule and trades, team feed, tax documents. Manager: also Stock, Sales audit, Team hours, People. Owner: everything.
+> Sign in with the demo accounts. Employee: clock in and out (Time), hours and estimated pay, schedule and trades, team feed, tax documents. Manager: also Stock, Counts (print a count sheet, enter it, answer the differences), Shrink, Sales audit, Team hours, People. Owner: everything.
 >
 > Item and category names come from each business's own data. Pay figures are estimates entered by the employer, not payroll. Location is off by default; an employer can turn on one check at clock-in. It is never used in the background.
 >
@@ -88,6 +88,7 @@ A **personal** Play account made after November 13, 2023 must run a closed test 
 4. Team feed: announcement with a confirmation
 5. Stock: list with Low and Out
 6. Sales audit: a day that matches its Z report
+7. Counts: entering the Phone accessories count, and the Snacks results
 
 Sizes: the largest iPhone and iPad sizes App Store Connect asks for, Android phone and 10-inch tablet. `SHOTS=<folder> npm run test:e2e` in `staff/` saves draft pictures of each screen.
 

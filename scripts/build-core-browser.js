@@ -9,6 +9,12 @@ const TARGETS = ['src/renderer', 'manager-portal/renderer', 'owner-console/rende
 
 function build() {
   const files = fs.readdirSync(dist).filter((f) => f.endsWith('.js') && fs.existsSync(path.join(root, 'src/shared', f.replace(/\.js$/, '.ts')))).sort();
+  // every file ends up on one object, so two files must not export the same name
+  const owner = new Map();
+  for (const f of files) for (const m of fs.readFileSync(path.join(dist, f), 'utf8').matchAll(/^exports\.(\w+) = (?!void 0)/gm)) {
+    if (owner.has(m[1]) && owner.get(m[1]) !== f) throw new Error(`${m[1]} is exported by ${owner.get(m[1])} and ${f}`);
+    owner.set(m[1], f);
+  }
   const defs = files.map((f) => {
     const code = fs.readFileSync(path.join(dist, f), 'utf8').replace(/\r\n/g, '\n').replace(/\n\/\/# sourceMappingURL=.*\s*$/, '\n');
     return `${JSON.stringify(f.replace(/\.js$/, ''))}: function (exports, require) {\n${code}}`;
