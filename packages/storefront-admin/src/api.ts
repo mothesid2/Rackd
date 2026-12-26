@@ -17,7 +17,7 @@ export interface StorefrontApi {
 
   items(location: string): Promise<StorefrontItem[]>;
   posProducts(location: string, search: string): Promise<PosProduct[]>;
-  addPosItem(location: string, barcode: string): Promise<void>;
+  addPosItem(location: string, barcode: string, packUid?: string): Promise<void>;
   createItem(location: string, input: ItemInput): Promise<StorefrontItem>;
   updateItem(id: string, patch: Partial<ItemInput> & { sort_order?: number }): Promise<void>;
   deleteItem(id: string): Promise<void>;
@@ -78,6 +78,7 @@ const MESSAGES: Record<string, string> = {
   storefront_disabled_by_owner: 'The business owner has turned the online storefront off.',
   payment_mode_not_allowed: 'That payment mode is not allowed for this business.',
   import_needs_curated_mode: 'CSV import only works for hand-made lists.',
+  pack_not_sellable: 'That pack is not set up for sale.',
   too_many_rows: 'That file has too many rows (500 at most).',
   network_error: 'Could not reach the server. Check your connection.',
 };
@@ -90,6 +91,7 @@ const mapItem = (r: Row): StorefrontItem => ({
   id: r.id, source: r.source, pos_product_id: r.pos_product_id, name: r.name, brand: r.brand, flavor: r.flavor, size: r.size,
   price: num(r.price), image_url: r.image_url, category: r.category, status: r.status, qty: num(r.qty), available: num(r.available),
   sort_order: r.sort_order, read_only: !!r.read_only, pos_missing: !!r.pos_missing, updated_at: r.updated_at,
+  pack_uid: r.pack_uid ?? null, units_per_item: Number(r.units_per_item ?? 1),
 });
 
 const mapReservation = (r: Row): Reservation => ({
@@ -137,11 +139,17 @@ export function createSupabaseApi(sb: SupabaseClient, opts: SupabaseApiOptions =
 
     async items(location) { return (await rpc<Row[]>('sf_items_list', { p_location: location })).map(mapItem); },
     async posProducts(location, search) {
-      return (await rpc<Row[]>('sf_pos_products', { p_location: location, p_search: search || null })).map((r) => ({ ...(r as PosProduct), price: Number(r.price), quantity: Number(r.quantity) }));
+      const rows = (await rpc<Row[]>('sf_pos_products', { p_location: location, p_search: search || null })).map((r) => ({ ...(r as PosProduct), price: Number(r.price), quantity: Number(r.quantity) }));
+      // A server without migration 103 has no packs; single units still list normally.
+      const packs = rows.length ? await rpc<Row[]>('sf_pos_packs', { p_location: location, p_barcodes: rows.map((r) => r.barcode) }).catch(() => [] as Row[]) : [];
+      return rows.map((r) => ({
+        ...r,
+        packs: packs.filter((k) => k.product_barcode === r.barcode).map((k) => ({ uid: k.uid, label: k.label, price: num(k.price), units_per_pack: Number(k.units_per_pack), already_added: !!k.already_added })),
+      }));
     },
-    async addPosItem(location, barcode) {
+    async addPosItem(location, barcode, packUid) {
       if (!opts.tenantId) throw new ApiError('forbidden');
-      ok(await sb.from('storefront_items').insert({ tenant_id: opts.tenantId, location_id: location, source: 'pos', pos_product_id: barcode, status: 'available' }));
+      ok(await sb.from('storefront_items').insert({ tenant_id: opts.tenantId, location_id: location, source: 'pos', pos_product_id: barcode, status: 'available', ...(packUid ? { pack_uid: packUid } : {}) }));
     },
     async createItem(location, input) {
       if (!opts.tenantId) throw new ApiError('forbidden');

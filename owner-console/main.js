@@ -123,6 +123,18 @@ ipcMain.handle('owner:storefrontSession', async (_e, tenantId) => wrap(async () 
   const t = await callAdmin('mintOwnerToken', { tenant_id: tenantId });
   return { token: t.token, expires_at: t.expires_at, supabaseUrl: SUPABASE_URL, anonKey: SUPABASE_ANON_KEY, tenantId };
 }));
+// Server functions the shared panels may call. Each one checks the signed-in user's permissions itself.
+const PANEL_RPC = /^(pack_product_list|product_packs_json|save_product_packs|product_pack_history|ta_[a-z_]+|ct_[a-z_]+)$/;
+const ownerTokens = new Map(); // tenant id -> { token, expires_at }, memory only
+ipcMain.handle('owner:rpc', async (_e, tenantId, name, args) => wrap(async () => {
+  if (!PANEL_RPC.test(String(name))) throw new Error('Not allowed');
+  let t = ownerTokens.get(tenantId);
+  if (!t || Date.parse(t.expires_at) - Date.now() < 120000) {
+    t = await callAdmin('mintOwnerToken', { tenant_id: tenantId });
+    ownerTokens.set(tenantId, t);
+  }
+  return { data: await sb(`/rest/v1/rpc/${name}`, { method: 'POST', headers: { Authorization: `Bearer ${t.token}` }, body: args || {} }) };
+}));
 ipcMain.handle('owner:locations', async (_e, tenantId) => wrap(() => callAdmin('locations', { tenant_id: tenantId })));
 ipcMain.handle('owner:addLocation', async (_e, tenantId, name, address, zip) => wrap(() => callAdmin('addLocation', { tenant_id: tenantId, name, address, zip })));
 ipcMain.handle('owner:renameLocation', async (_e, locationId, name) => wrap(() => callAdmin('renameLocation', { location_id: locationId, name })));

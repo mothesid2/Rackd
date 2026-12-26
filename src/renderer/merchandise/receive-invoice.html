@@ -150,11 +150,11 @@
         <table class="line-items-table">
           <thead>
             <tr>
-              <th style="width:40%">Product</th>
-              <th style="width:15%">Qty Received</th>
-              <th style="width:18%">Unit Cost ($)</th>
-              <th style="width:15%">Line Total</th>
-              <th style="width:12%"></th>
+              <th style="width:32%">Product</th>
+              <th style="width:33%">Received</th>
+              <th style="width:15%">Cost ($)</th>
+              <th style="width:12%">Line Total</th>
+              <th style="width:8%"></th>
             </tr>
           </thead>
           <tbody id="lineItemsBody">
@@ -209,18 +209,23 @@
 
   <script src="../shared.js"></script>
   <script src="../shared-ui-kit.js"></script>
+  <script src="../rackd-core.js"></script>
   <script>
     let lineItems = [];
     let allProducts = [];
     let pendingPdfPath = null;
+    let costThreshold = 10;
 
     document.addEventListener('DOMContentLoaded', async () => {
       document.getElementById('invDate').value = new Date().toISOString().split('T')[0];
 
       const res = await window.api.getProducts();
       if (res.success) allProducts = res.products;
+      const cfg = await window.api.getSettings();
+      if (cfg.success && cfg.settings.cost_change_threshold_pct) costThreshold = Number(cfg.settings.cost_change_threshold_pct);
 
       document.getElementById('productSearch').addEventListener('input', handleSearch);
+      document.getElementById('productSearch').addEventListener('keydown', handleScanEnter);
       document.getElementById('submitInvoiceBtn').addEventListener('click', submitInvoice);
       document.getElementById('supplierFilter').addEventListener('keydown', e => {
         if (e.key === 'Enter') loadInvoices();
@@ -246,7 +251,7 @@
       tbody.innerHTML = res.invoices.map(inv => `
         <tr>
           <td><strong>#${inv.id}</strong></td>
-          <td>${esc(inv.supplier)}</td>
+          <td>${esc(inv.supplier)}${inv.cost_flags ? ` <span style="font-size:11px;font-weight:700;color:var(--warn)">${inv.cost_flags} cost change${inv.cost_flags > 1 ? 's' : ''} to review</span>` : ''}</td>
           <td>${esc(inv.invoice_number || '—')}</td>
           <td>${inv.date ? fmtDate(inv.date) : '—'}</td>
           <td>${fmt(inv.total_cost)}</td>
@@ -300,19 +305,27 @@
               <tr>
                 <td>${esc(it.product_name || '—')}</td>
                 <td>${esc(it.barcode || '—')}</td>
-                <td>${it.qty_received}</td>
-                <td>${fmt(it.unit_cost)}</td>
-                <td>${fmt(it.qty_received * it.unit_cost)}</td>
+                <td>${it.qty_received}${it.pack_name ? `<div style="font-size:11px;color:var(--muted)">${it.pack_qty} × ${esc(RackdCore.packLabel({ name: it.pack_name, units_per_pack: it.units_per_pack }))}${it.loose_qty ? ` + ${it.loose_qty} loose` : ''}</div>` : ''}</td>
+                <td>${it.pack_cost != null ? '$' + it.unit_cost.toFixed(4) : fmt(it.unit_cost)}${it.cost_flagged ? `<div style="font-size:11px;color:var(--warn)">was ${fmt(it.prev_unit_cost)}</div>` : ''}</td>
+                <td>${fmt(it.pack_cost != null ? it.pack_qty * it.pack_cost + (it.loose_qty || 0) * it.unit_cost : it.qty_received * it.unit_cost)}</td>
               </tr>
             `).join('')}
           </tbody>
         </table>
         <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:10px">
+          ${items.some(it => it.cost_flagged && !it.cost_reviewed_at) ? `<button class="btn btn-green" onclick="reviewCosts(${inv.id})">Mark cost changes reviewed</button>` : ''}
           <button class="btn btn-navy" onclick="printTagsForInvoice(${inv.id});closeModal('viewInvoiceModal')">Print Tags</button>
           <button class="btn btn-navy" onclick="window.api.printPage()">Print Invoice</button>
         </div>
       `;
       openModal('viewInvoiceModal');
+    }
+
+    async function reviewCosts(id) {
+      const res = await window.api.reviewInvoiceCosts(id);
+      if (!res.success) { showToast(res.error || 'Failed', 'error'); return; }
+      closeModal('viewInvoiceModal');
+      loadInvoices();
     }
 
     async function attachPdfToInvoice(id) {
@@ -397,18 +410,38 @@
       el.style.display = 'block';
     }
 
-    function addLineItem(productId) {
+    // Enter (every scanner sends it) looks the code up: item barcode first, then a pack's own barcode.
+    async function handleScanEnter(e) {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      const code = e.target.value.trim();
+      if (!code) return;
+      const res = await window.api.getProductByBarcode(code);
+      if (res.success && res.product) addLineItem(res.product.id, res.product.pack || null);
+      else showToast(`No item or pack has barcode ${code}`, 'warning');
+    }
+
+    function addLineItem(productId, scannedPack) {
       const product = allProducts.find(p => p.id === productId);
       if (!product) return;
       document.getElementById('searchResults').style.display = 'none';
       document.getElementById('productSearch').value = '';
-
-      const existing = lineItems.find(i => i.product_id === productId);
-      if (existing) { existing.qty_received++; renderLineItems(); return; }
-
-      lineItems.push({ product_id: productId, product_name: product.name, qty_received: 1, unit_cost: product.cost || 0 });
+      const pack = scannedPack || RackdCore.defaultPack(product.packs);
+      const uid = pack ? pack.uid : null;
+      const existing = lineItems.find(i => i.product_id === productId && i.pack_uid === uid);
+      if (existing) { if (uid) existing.pack_qty++; else existing.qty_received++; renderLineItems(); return; }
+      lineItems.push({
+        product_id: productId, product_name: product.name, packs: product.packs || [], old_cost: product.cost || 0,
+        pack_uid: uid, pack_qty: 1, loose: 0, qty_received: 1, unit_cost: product.cost || 0, pack_cost: packCostOf(pack, product.cost || 0),
+      });
       renderLineItems();
     }
+
+    function packCostOf(pack, unitCost) { return !pack ? 0 : pack.cost != null ? pack.cost : RackdCore.round2(unitCost * pack.units_per_pack); }
+    function linePack(item) { return item.pack_uid ? item.packs.find(k => k.uid === item.pack_uid) : null; }
+    function lineUnits(item) { const k = linePack(item); return k ? item.pack_qty * k.units_per_pack + item.loose : item.qty_received; }
+    function lineUnitCost(item) { const k = linePack(item); return k ? RackdCore.unitCostFromPack(item.pack_cost, k.units_per_pack) : item.unit_cost; }
+    function lineTotal(item) { const k = linePack(item); return k ? item.pack_qty * item.pack_cost + item.loose * lineUnitCost(item) : item.qty_received * item.unit_cost; }
 
     function renderLineItems() {
       const tbody = document.getElementById('lineItemsBody');
@@ -417,21 +450,49 @@
         document.getElementById('invoiceTotal').textContent = '$0.00';
         return;
       }
-      tbody.innerHTML = lineItems.map((item, idx) => `
+      tbody.innerHTML = lineItems.map((item, idx) => {
+        const pack = linePack(item);
+        const unit = lineUnitCost(item);
+        const pct = RackdCore.costChangePercent(item.old_cost, unit);
+        const change = pct != null && Math.abs(pct) >= 0.01 ? `<div style="font-size:11px;color:${Math.abs(pct) > costThreshold ? 'var(--warn)' : 'var(--muted)'}">${pct > 0 ? '+' : ''}${pct}% from ${fmt(item.old_cost)}${Math.abs(pct) > costThreshold ? ' · will be flagged' : ''}</div>` : '';
+        return `
         <tr>
-          <td><strong>${esc(item.product_name)}</strong></td>
-          <td><input type="number" min="1" value="${item.qty_received}" onchange="updateItem(${idx},'qty_received',this.value)" /></td>
-          <td><input type="text" inputmode="decimal" data-money value="${item.unit_cost.toFixed(2)}" onchange="updateItem(${idx},'unit_cost',this.value)" /></td>
-          <td><strong>${fmt(item.qty_received * item.unit_cost)}</strong></td>
+          <td><strong>${esc(item.product_name)}</strong>${change}</td>
+          <td>
+            ${item.packs.length ? `<select onchange="changeItemPack(${idx}, this.value)" aria-label="Received as" style="margin-bottom:4px">
+              <option value="">Single units</option>${item.packs.map(k => `<option value="${esc(k.uid)}"${k.uid === item.pack_uid ? ' selected' : ''}>${esc(RackdCore.packLabel(k))}</option>`).join('')}</select>` : ''}
+            ${pack ? `<div style="display:flex;gap:6px;align-items:center;font-size:12px">
+              <input type="number" min="0" step="1" value="${item.pack_qty}" aria-label="${esc(pack.name)} count" style="width:64px" onchange="updateItem(${idx},'pack_qty',this.value)" /> ${esc(RackdCore.plural(pack.name.toLowerCase(), item.pack_qty))}
+              + <input type="number" min="0" step="1" value="${item.loose}" aria-label="Loose units" style="width:60px" onchange="updateItem(${idx},'loose',this.value)" /> loose</div>
+              <div style="font-size:12px;color:var(--accent);margin-top:3px">${item.pack_qty} × ${pack.units_per_pack}${item.loose ? ` + ${item.loose}` : ''} = <strong>${lineUnits(item)} units</strong></div>`
+            : `<input type="number" min="1" step="1" value="${item.qty_received}" aria-label="Units received" onchange="updateItem(${idx},'qty_received',this.value)" />`}
+          </td>
+          <td>${pack
+            ? `<input type="text" inputmode="decimal" data-money value="${Number(item.pack_cost).toFixed(2)}" aria-label="Cost per ${esc(pack.name)}" onchange="updateItem(${idx},'pack_cost',this.value)" /><div style="font-size:11px;color:var(--muted)">per ${esc(pack.name.toLowerCase())} · $${unit.toFixed(4)} each</div>`
+            : `<input type="text" inputmode="decimal" data-money value="${item.unit_cost.toFixed(2)}" aria-label="Unit cost" onchange="updateItem(${idx},'unit_cost',this.value)" />`}</td>
+          <td><strong>${fmt(lineTotal(item))}</strong></td>
           <td><button class="remove-btn" onclick="removeItem(${idx})">Remove</button></td>
         </tr>
-      `).join('');
-      const total = lineItems.reduce((s, i) => s + i.qty_received * i.unit_cost, 0);
-      document.getElementById('invoiceTotal').textContent = fmt(total);
+      `; }).join('');
+      document.getElementById('invoiceTotal').textContent = fmt(lineItems.reduce((s, i) => s + lineTotal(i), 0));
+    }
+
+    function changeItemPack(idx, uid) {
+      const item = lineItems[idx];
+      item.pack_uid = uid || null;
+      const pack = linePack(item);
+      if (pack) item.pack_cost = packCostOf(pack, item.unit_cost);
+      renderLineItems();
     }
 
     function updateItem(idx, field, value) {
-      lineItems[idx][field] = field === 'qty_received' ? parseInt(value) || 1 : parseFloat(value) || 0;
+      const item = lineItems[idx];
+      if (field === 'unit_cost' || field === 'pack_cost') item[field] = Math.max(0, parseFloat(value) || 0);
+      else {
+        const n = Number(value);
+        if (!Number.isInteger(n) || n < 0) showToast('Enter whole units only', 'warning');
+        else item[field] = field === 'qty_received' ? Math.max(1, n) : n;
+      }
       renderLineItems();
     }
 
@@ -447,7 +508,9 @@
         invoice_number: document.getElementById('invNumber').value.trim() || undefined,
         date: document.getElementById('invDate').value || undefined,
         pdf_path: pendingPdfPath || undefined,
-        items: lineItems.map(i => ({ product_id: i.product_id, qty_received: i.qty_received, unit_cost: i.unit_cost })),
+        items: lineItems.map(i => i.pack_uid
+          ? { product_id: i.product_id, pack_uid: i.pack_uid, pack_qty: i.pack_qty, loose: i.loose, pack_cost: i.pack_cost }
+          : { product_id: i.product_id, qty_received: i.qty_received, unit_cost: i.unit_cost }),
       };
 
       const res = await window.api.createInvoice(data);
@@ -458,6 +521,9 @@
       }
 
       showToast(`Invoice #${res.id} submitted! Stock updated.`, 'success');
+      if (res.flagged && res.flagged.length) showToast(`Cost change to review: ${res.flagged.map(f => `${f.name} ${fmt(f.old_cost)} to ${fmt(f.new_cost)}`).join(', ')}`, 'warning');
+      const fresh = await window.api.getProducts();
+      if (fresh.success) allProducts = fresh.products;
       closeModal('newInvoiceModal');
       lineItems = [];
       pendingPdfPath = null;

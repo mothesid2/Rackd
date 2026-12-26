@@ -26,9 +26,14 @@ const order = [
   'migrations/096_storefront_manager_reads.sql',
   'migrations/097_storefront_item_bulk.sql',
   'migrations/098_push_subscriptions.sql',
+  // up, down, up: proves 103 reverses cleanly and that everything after it runs on the reapplied version
+  'migrations/103_product_packs.sql',
+  'down/103_down.sql',
+  'migrations/103_product_packs.sql',
   'tests/onboarding_rls_tests.sql',
   'tests/push_tests.sql',
   'tests/storefront_manager_tests.sql',
+  'tests/packs_tests.sql',
   // demo seed: create, verify, remove, verify (all in the same scratch database)
   'seed/onboarding_demo.sql',
   'tests/seed_demo_check.sql',

@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld('owner', {
   onlineOrders: (tenantId) => ipcRenderer.invoke('owner:onlineOrders', tenantId),
   storefrontSession: (tenantId) => ipcRenderer.invoke('owner:storefrontSession', tenantId),
 
+  rpc: (tenantId, name, args) => ipcRenderer.invoke('owner:rpc', tenantId, name, args),
+
   staff: (tenantId) => ipcRenderer.invoke('owner:staff', tenantId),
   setStaffPermission: (payload) => ipcRenderer.invoke('owner:setStaffPermission', payload),
   resetStaffPassword: (tenantId, employeeUid) => ipcRenderer.invoke('owner:resetStaffPassword', tenantId, employeeUid),

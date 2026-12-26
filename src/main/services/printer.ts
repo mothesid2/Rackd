@@ -1,3 +1,4 @@
+import { packLabel } from '../../shared/packs';
 import ThermalPrinter from 'node-thermal-printer';
 import path from 'path';
 import fs from 'fs';
@@ -184,6 +185,15 @@ function bigText(printer: any): void {
   if (typeof printer.setTextSize === 'function') printer.setTextSize(1, 1);
 }
 
+/** "2 x Case of 12 @ $90.00" for a pack line, "2 x $8.99" otherwise. */
+function itemQtyText(item: Record<string, unknown>, qty: number, unitPrice: number, lineTotal: number): string {
+  const packQty = Number(item.pack_qty) || 0;
+  if (item.pack_name && packQty) {
+    return `${packQty} x ${packLabel({ name: String(item.pack_name), units_per_pack: Number(item.units_per_pack) })} @ ${formatCurrency(lineTotal / packQty)}`;
+  }
+  return `${qty} x ${formatCurrency(unitPrice)}`;
+}
+
 function formatCurrency(n: number): string {
   const val = Number(n);
   return (val < 0 ? '-$' : '$') + Math.abs(val).toFixed(2);
@@ -279,7 +289,7 @@ export async function printReceiptForTxn(
           const lineTotal = item.line_total as number;
           const name = String(item.product_name || 'Item');
           printer.println(name.substring(0, W));
-          const lineStr = `  ${qty} x ${formatCurrency(unitPrice)}`;
+          const lineStr = `  ${itemQtyText(item, qty, unitPrice, lineTotal)}`;
           printer.println(padLine(lineStr, formatCurrency(lineTotal)));
         }
 
@@ -718,7 +728,7 @@ function buildReceiptLines(
     const unitPrice = item.unit_price as number;
     const lineTotal = item.line_total as number;
     lines.push(String(item.product_name || 'Item').substring(0, W));
-    lines.push(padLine(`  ${qty} x ${formatCurrency(unitPrice)}`, formatCurrency(lineTotal)));
+    lines.push(padLine(`  ${itemQtyText(item, qty, unitPrice, lineTotal)}`, formatCurrency(lineTotal)));
   }
 
   lines.push(sep);

@@ -6,7 +6,7 @@ import type { StorefrontItem } from '../src/types';
 
 const item = (over: Partial<StorefrontItem> = {}): StorefrontItem => ({
   id: 'i1', source: 'curated', pos_product_id: null, name: 'A', brand: null, flavor: null, size: null, price: 1, image_url: null, category: null,
-  status: 'available', qty: null, available: null, sort_order: 1, read_only: false, pos_missing: false, updated_at: '', ...over,
+  status: 'available', qty: null, available: null, sort_order: 1, read_only: false, pos_missing: false, updated_at: '', pack_uid: null, units_per_item: 1, ...over,
 });
 
 describe('CSV', () => {

@@ -5,6 +5,7 @@ import { getDb } from './db/schema';
 import { registerAuthHandlers } from './ipc/auth';
 import { registerSessionHandlers } from './ipc/session';
 import { registerProductHandlers } from './ipc/products';
+import { registerPackHandlers } from './ipc/packs';
 import { registerTransactionHandlers } from './ipc/transactions';
 import { registerCustomerHandlers } from './ipc/customers';
 import { registerSmsHandlers } from './ipc/sms';
@@ -103,6 +104,7 @@ app.whenReady().then(() => {
   registerAuthHandlers();
   registerSessionHandlers();
   registerProductHandlers();
+  registerPackHandlers();
   registerTransactionHandlers();
   registerCustomerHandlers();
   registerSmsHandlers();

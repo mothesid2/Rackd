@@ -772,10 +772,17 @@ async function openLocation(id, name) {
 }
 
 
+// Every shared panel (packs, team, counts) talks to the server through this one call.
+async function panelRpc(name, args) {
+  const r = await window.portal.rpc(name, args);
+  if (!r.success) throw new Error(r.error || 'Failed');
+  return r.data;
+}
+
 let invCache = [];
 
 async function renderInventory() {
-  view.innerHTML = '<table class="grid"><tbody>' + RackdUI.skeleton.tableRowsHtml(7, 8) + '</tbody></table>';
+  view.innerHTML = '<table class="grid"><tbody>' + RackdUI.skeleton.tableRowsHtml(8, 8) + '</tbody></table>';
   const r = await RackdUI.cache.get('portal:inventory', () => window.portal.inventory(), 30000);
   if (!r.success) { view.innerHTML = `<div class="card">Couldn't load: ${esc(r.error)}</div>`; return; }
   
@@ -785,9 +792,9 @@ async function renderInventory() {
 function drawInventory() {
   const items = invCache;
   view.innerHTML = `
-    <div class="h2">Inventory <span class="muted" style="font-weight:400;font-size:13px">— ${currentStoreId ? esc(nameOf[currentStoreId] || 'this store') : 'all locations'} · adjustments sync to the register</span></div>
+    <div class="h2">Inventory <span class="muted" style="font-weight:400;font-size:13px">— ${currentStoreId ? esc(nameOf[currentStoreId] || 'this store') : 'all locations'} · adjustments sync to the register</span> <button class="rowbtn" id="packCsv">Import packs (CSV)</button></div>
     <table class="grid">
-      <thead><tr><th>Product</th><th>Location</th><th>Category</th><th class="num">Price</th><th class="num">Qty</th><th class="num">Reorder</th><th class="num">Adjust</th></tr></thead>
+      <thead><tr><th>Product</th><th>Location</th><th>Category</th><th class="num">Price</th><th class="num">Qty</th><th>Packs</th><th class="num">Reorder</th><th class="num">Adjust</th></tr></thead>
       <tbody>
         ${items.length ? items.map((i) => {
           const low = i.reorder_point != null && Number(i.quantity) <= Number(i.reorder_point);
@@ -797,33 +804,44 @@ function drawInventory() {
             <td class="muted">${esc(nameOf[i.location_id] || '—')}</td>
             <td class="muted">${esc(i.category || '—')}</td>
             <td class="num">${fmt(i.price)}</td>
-            <td class="num ${low ? 'low' : ''}" id="qty-${esc(i.id)}">${i.quantity ?? 0}</td>
+            <td class="num ${low ? 'low' : ''}" id="qty-${esc(i.id)}">${esc(RackdCore.formatStock(i.quantity ?? 0, RackdCore.defaultPack(i.packs)))}</td>
+            <td class="muted">${esc(RackdCore.packStructure(i.packs)) || '—'} ${canAdjust ? `<button class="rowbtn" data-packs="${esc(i.id)}">Edit</button>` : ''}</td>
             <td class="num muted">${i.reorder_point ?? '—'}</td>
             <td class="num">
               ${canAdjust ? `
-                <input type="number" data-delta="${esc(i.id)}" placeholder="±qty" style="width:64px;text-align:right" />
+                <input type="number" data-delta="${esc(i.id)}" placeholder="±qty" step="1" style="width:64px;text-align:right" />
+                ${i.packs.length ? `<select data-in="${esc(i.id)}" aria-label="Units or packs"><option value="">units</option>${i.packs.map((k) => `<option value="${esc(k.uid)}">${esc(RackdCore.packLabel(k))}</option>`).join('')}</select>` : ''}
                 <button class="rowbtn" data-adjust="${esc(i.id)}">Apply</button>
               ` : '<span class="muted" title="No barcode on this item — can\'t sync an adjustment">—</span>'}
             </td>
           </tr>`;
-        }).join('') : '<tr><td colspan="7" class="muted" style="padding:24px;text-align:center">No inventory synced yet.</td></tr>'}
+        }).join('') : '<tr><td colspan="8" class="muted" style="padding:24px;text-align:center">No inventory synced yet.</td></tr>'}
       </tbody>
     </table>`;
   RackdUI.fadeIn(view);
+  const reload = () => { RackdUI.cache.invalidate('portal:inventory'); renderInventory(); };
+  document.getElementById('packCsv').addEventListener('click', () => RackdPackEditor.pickCsv({ rpc: panelRpc, toast, onSaved: reload }));
+  view.querySelectorAll('[data-packs]').forEach((btn) => btn.addEventListener('click', () => {
+    const item = items.find((x) => String(x.id) === btn.dataset.packs);
+    if (item) RackdPackEditor.openModal({ item, rpc: panelRpc, toast, onSaved: reload });
+  }));
   view.querySelectorAll('[data-adjust]').forEach((btn) => btn.addEventListener('click', async () => {
     const id = btn.dataset.adjust;
     const item = items.find((x) => String(x.id) === id);
     const input = view.querySelector(`[data-delta="${id}"]`);
-    const delta = Number(input.value);
+    const pack = item && item.packs.find((k) => k.uid === view.querySelector(`[data-in="${id}"]`)?.value);
+    const count = Number(input.value);
+    if (!Number.isInteger(count)) { toast('Whole numbers only', true); return; }
+    const delta = pack ? count * pack.units_per_pack : count;
     if (!item || !delta) { toast('Enter a non-zero quantity change', true); return; }
     btn.disabled = true; btn.textContent = '…';
-    const r = await window.portal.adjustStock({ location_id: item.location_id, barcode: item.barcode, delta });
+    const r = await window.portal.adjustStock({ location_id: item.location_id, barcode: item.barcode, delta, pack: pack ? { uid: pack.uid, qty: count } : null });
     btn.disabled = false; btn.textContent = 'Apply';
     if (!r.success) { toast(r.error || 'Failed', true); return; }
     item.quantity = r.quantity;
     RackdUI.cache.invalidate('portal:inventory'); 
     input.value = '';
-    document.getElementById(`qty-${id}`).textContent = r.quantity;
+    document.getElementById(`qty-${id}`).textContent = RackdCore.formatStock(r.quantity ?? 0, RackdCore.defaultPack(item.packs));
     toast(`${delta > 0 ? '+' : ''}${delta} applied — syncs to the register on its next check-in`);
   }));
 }

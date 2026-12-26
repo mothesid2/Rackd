@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>rackd POS — Pack Reports</title>
+  <link rel="stylesheet" href="../shared.css" />
+  <link rel="stylesheet" href="../shared-ui-kit.css" />
+  <style>
+    .page-layout { padding: 24px; padding-bottom: 56px; }
+    .bar { display: flex; gap: 10px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
+    .bar input, .bar select { width: auto; }
+    .num { text-align: right; }
+    .empty { text-align: center; color: var(--muted); padding: 24px; }
+  </style>
+</head>
+<body>
+  <div class="page-layout">
+    <div class="page-header">
+      <button class="btn btn-back" onclick="navigate('merchandise')">Back</button>
+      <h1 class="page-title">Pack Reports</h1>
+    </div>
+    <div class="bar">
+      <select id="kind" aria-label="Report" onchange="load()">
+        <option value="sales">Sales by unit and pack</option>
+        <option value="receiving">Receiving by pack</option>
+        <option value="cost">Cost per unit over time</option>
+      </select>
+      <span id="dates"><input type="date" id="start" aria-label="From" onchange="load()" /> to <input type="date" id="end" aria-label="To" onchange="load()" /></span>
+      <select id="product" aria-label="Item" style="display:none;max-width:360px" onchange="load()"></select>
+      <span id="threshold" style="margin-left:auto;font-size:13px;color:var(--muted)">Flag a cost change over <input type="number" min="0" step="1" id="pct" style="width:64px" aria-label="Percent" onchange="saveThreshold()" />%</span>
+    </div>
+    <div class="card"><div class="table-wrap"><table class="data-table"><thead id="head"></thead><tbody id="body"></tbody></table></div></div>
+  </div>
+  <div class="status-bar"><div class="status-left" id="status-left"></div><div class="status-right" id="status-right"></div></div>
+  <script src="../shared.js"></script>
+  <script src="../shared-ui-kit.js"></script>
+  <script src="../rackd-core.js"></script>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const label = (r) => r.pack_name ? RackdCore.packLabel({ name: r.pack_name, units_per_pack: r.units_per_pack }) : 'Single unit';
+    document.addEventListener('DOMContentLoaded', async () => {
+      const today = new Date(), from = new Date(Date.now() - 29 * 864e5), iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      $('start').value = iso(from); $('end').value = iso(today);
+      const [p, cfg] = await Promise.all([window.api.getProducts(), window.api.getSettings()]);
+      if (p.success) $('product').innerHTML = p.products.map(x => `<option value="${x.id}">${esc(x.name)}</option>`).join('');
+      $('pct').value = (cfg.success && cfg.settings.cost_change_threshold_pct) || 10;
+      load();
+    });
+    async function saveThreshold() {
+      const r = await window.api.updateSetting('cost_change_threshold_pct', String(Math.max(0, Number($('pct').value) || 0)));
+      showToast(r.success ? 'Saved' : r.error || 'Failed', r.success ? 'success' : 'error');
+    }
+    async function load() {
+      const kind = $('kind').value;
+      $('dates').style.display = kind === 'cost' ? 'none' : '';
+      $('product').style.display = kind === 'cost' ? '' : 'none';
+      const res = kind === 'cost' ? await window.api.costTrend(Number($('product').value)) : await window.api.packReports({ start: $('start').value, end: $('end').value });
+      const show = (cols, rows) => {
+        $('head').innerHTML = `<tr>${cols.map(c => `<th>${c}</th>`).join('')}</tr>`;
+        $('body').innerHTML = rows.length ? rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('') : `<tr><td class="empty" colspan="${cols.length}">Nothing in this period</td></tr>`;
+      };
+      if (!res.success) { show(['Report'], []); showToast(res.error || 'Failed', 'error'); return; }
+      if (kind === 'sales') show(['Item', 'Sold as', 'Packs', 'Units', 'Sales'], res.sales.map(r => [esc(r.name), esc(label(r)), r.packs ?? '', r.units, fmt(r.sales)]));
+      else if (kind === 'receiving') show(['Date', 'Supplier', 'Item', 'Received as', 'Packs', 'Loose', 'Units', 'Pack cost', 'Unit cost'],
+        res.receiving.map(r => [esc(r.date || ''), esc(r.supplier), esc(r.name || ''), esc(label(r)), r.pack_qty ?? '', r.loose_qty ?? '', r.qty_received, r.pack_cost == null ? '' : fmt(r.pack_cost), `$${Number(r.unit_cost).toFixed(4)}`]));
+      else show(['Date', 'Supplier', 'Unit cost', 'Change', 'Received as'], res.rows.map(r => {
+        const pct = RackdCore.costChangePercent(r.prev_unit_cost, r.unit_cost);
+        return [esc(r.date || ''), esc(r.supplier), `$${Number(r.unit_cost).toFixed(4)}`, pct == null ? '' : `${pct > 0 ? '+' : ''}${pct}%${r.cost_flagged ? ' flagged' : ''}`, esc(r.pack_name || 'Single unit')];
+      }));
+    }
+  </script>
+</body>
+</html>

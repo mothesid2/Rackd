@@ -74,6 +74,8 @@ const SYNC_POLICY: Record<string, Policy> = {
   permission_override_log: { ops: ['insert'], cloudTable: 'permission_override_log_cloud', scoped: true, conflictTarget: 'uid' },
   
   time_clock: { ops: ['insert', 'update'], cloudTable: 'time_clock_cloud', scoped: true, conflictTarget: 'uid' },
+  product_packs: { ops: ['insert', 'update'], cloudTable: 'product_packs', conflictTarget: 'tenant_id,uid' },
+  product_qty_breaks: { ops: ['insert', 'update'], cloudTable: 'product_qty_breaks', conflictTarget: 'tenant_id,uid' },
 };
 
 const NEVER_SYNC = new Set(['settings', 'sync_queue', 'conflicts', 'users']);
@@ -374,6 +376,10 @@ export function enqueueLocalRow(
     // Carry the cashier's name: the cloud only gets this register's local cashier_id, which other registers cannot resolve.
     row.cashier_name = localCashierName(db, Number(row.cashier_id));
   }
+  if (table === 'transaction_items') {
+    // Pack columns travel only on lines that use them, so ordinary sales still sync to a cloud without migration 103.
+    for (const c of ['pack_uid', 'pack_name', 'pack_qty', 'units_per_pack', 'original_item_id']) if (row[c] == null) delete row[c];
+  }
   return enqueueSync(table, id, operation, { ...row, tenant_id: getTenantId(db) }, db);
 }
 
@@ -534,9 +540,11 @@ export function enqueueStockMovement(
   productId: number,
   delta: number,
   reason: 'sale' | 'manual' | 'receive' | 'return',
-  db: Database.Database = getDb()
+  db: Database.Database = getDb(),
+  pack?: { uid: string; qty: number } | null
 ): boolean {
   if (!delta) return false;
+  if (!Number.isInteger(delta)) throw new Error('Stock changes must be whole base units');
   const p = db.prepare('SELECT id, barcode FROM products WHERE id = ?').get(productId) as
     | { id: number; barcode: string | null }
     | undefined;
@@ -550,29 +558,32 @@ export function enqueueStockMovement(
   const createdAt = new Date().toISOString();
   
   db.prepare(
-    `INSERT INTO stock_movements (movement_uid, product_id, barcode, sku, delta, reason, register_id, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(movementUid, p.id, p.barcode, sku, delta, reason, getRegisterId(db), createdAt);
+    `INSERT INTO stock_movements (movement_uid, product_id, barcode, sku, delta, reason, register_id, created_at, pack_uid, pack_qty)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(movementUid, p.id, p.barcode, sku, delta, reason, getRegisterId(db), createdAt, pack?.uid ?? null, pack?.qty ?? null);
 
   if (!isSupabaseConfigured()) return false; 
   return enqueueSync(
     'stock_movements',
     movementUid,
     'insert',
-    { movement_uid: movementUid, product_id: p.id, barcode: p.barcode, sku, delta, reason, created_at: createdAt },
+    {
+      movement_uid: movementUid, product_id: p.id, barcode: p.barcode, sku, delta, reason, created_at: createdAt,
+      ...(pack ? { pack_uid: pack.uid, pack_qty: pack.qty } : {}),
+    },
     db
   );
 }
 
 
-function applyStockMovement(row: Record<string, unknown>, db: Database.Database = getDb()): void {
+export function applyStockMovement(row: Record<string, unknown>, db: Database.Database = getDb()): void {
   const uid = String(row.movement_uid ?? '');
   if (!uid) return;
   const delta = Number(row.delta) || 0;
   const res = db
     .prepare(
-      `INSERT OR IGNORE INTO stock_movements (movement_uid, product_id, barcode, sku, delta, reason, register_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT OR IGNORE INTO stock_movements (movement_uid, product_id, barcode, sku, delta, reason, register_id, created_at, pack_uid, pack_qty)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       uid,
@@ -582,7 +593,9 @@ function applyStockMovement(row: Record<string, unknown>, db: Database.Database 
       delta,
       String(row.reason ?? 'manual'),
       (row.register_id as string) ?? null,
-      String(row.created_at ?? new Date().toISOString())
+      String(row.created_at ?? new Date().toISOString()),
+      (row.pack_uid as string) ?? null,
+      row.pack_qty != null ? Number(row.pack_qty) : null
     );
   if (res.changes === 0 || !delta) return; 
 
@@ -1085,6 +1098,57 @@ export function enqueueMissedRebate(uid: string, db: Database.Database = getDb()
 }
 
 
+/** A product's packs and quantity breaks belong to the whole business and are matched by the product's barcode. */
+export function enqueuePackRow(table: 'product_packs' | 'product_qty_breaks', uid: string, db: Database.Database = getDb()): boolean {
+  if (!isSupabaseConfigured()) return false;
+  const r = db.prepare(`SELECT * FROM ${table} WHERE uid = ?`).get(uid) as Record<string, unknown> | undefined;
+  if (!r || !r.product_barcode) return false;
+  const { product_id: _local, ...rest } = r;
+  for (const flag of ['is_default_receiving', 'is_sellable', 'is_active']) if (flag in rest) rest[flag] = !!rest[flag];
+  return enqueueSync(table, uid, 'update', { ...rest, tenant_id: getTenantId(db) }, db);
+}
+function hasPendingRow(db: Database.Database, table: string, id: string): boolean {
+  return !!db.prepare('SELECT 1 FROM sync_queue WHERE table_name = ? AND record_id = ? AND synced = 0 AND dead_letter = 0 LIMIT 1').get(table, id);
+}
+export function applyPack(row: Record<string, unknown>, db: Database.Database = getDb()): void {
+  const uid = String(row.uid ?? '');
+  if (!uid || hasPendingRow(db, 'product_packs', uid)) return;
+  const code = String(row.product_barcode ?? '');
+  const product = db.prepare('SELECT id FROM products WHERE barcode = ?').get(code) as { id: number } | undefined;
+  const barcode = (row.barcode as string) || null;
+  const active = row.is_active === false ? 0 : 1;
+  // Two registers can give one barcode to different packs while offline. The cloud accepted this row, so it wins here too.
+  if (active && barcode) db.prepare('UPDATE product_packs SET barcode = NULL WHERE barcode = ? AND uid <> ? AND is_active = 1').run(barcode, uid);
+  db.prepare(
+    `INSERT INTO product_packs (uid, product_id, product_barcode, name, units_per_pack, barcode, cost, price, is_default_receiving, is_sellable,
+       sort_order, inner_pack_uid, inner_qty, is_active, updated_at)
+     VALUES (@uid, @pid, @code, @name, @units, @barcode, @cost, @price, @def, @sell, @sort, @inner, @innerQty, @active, @upd)
+     ON CONFLICT(uid) DO UPDATE SET product_id=excluded.product_id, product_barcode=excluded.product_barcode, name=excluded.name,
+       units_per_pack=excluded.units_per_pack, barcode=excluded.barcode, cost=excluded.cost, price=excluded.price,
+       is_default_receiving=excluded.is_default_receiving, is_sellable=excluded.is_sellable, sort_order=excluded.sort_order,
+       inner_pack_uid=excluded.inner_pack_uid, inner_qty=excluded.inner_qty, is_active=excluded.is_active, updated_at=excluded.updated_at`
+  ).run({
+    uid, pid: product?.id ?? null, code, name: String(row.name ?? 'Pack'), units: Number(row.units_per_pack), barcode,
+    cost: row.cost == null ? null : Number(row.cost), price: row.price == null ? null : Number(row.price),
+    def: row.is_default_receiving ? 1 : 0, sell: row.is_sellable === false ? 0 : 1, sort: Number(row.sort_order) || 0,
+    inner: (row.inner_pack_uid as string) ?? null, innerQty: row.inner_qty == null ? null : Number(row.inner_qty),
+    active, upd: String(row.updated_at ?? new Date().toISOString()),
+  });
+}
+export function applyQtyBreak(row: Record<string, unknown>, db: Database.Database = getDb()): void {
+  const uid = String(row.uid ?? '');
+  if (!uid || hasPendingRow(db, 'product_qty_breaks', uid)) return;
+  const code = String(row.product_barcode ?? '');
+  const product = db.prepare('SELECT id FROM products WHERE barcode = ?').get(code) as { id: number } | undefined;
+  db.prepare(
+    `INSERT INTO product_qty_breaks (uid, product_id, product_barcode, min_qty, unit_price, is_active, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(uid) DO UPDATE SET product_id=excluded.product_id, product_barcode=excluded.product_barcode, min_qty=excluded.min_qty,
+       unit_price=excluded.unit_price, is_active=excluded.is_active, updated_at=excluded.updated_at`
+  ).run(uid, product?.id ?? null, code, Number(row.min_qty), Number(row.unit_price), row.is_active === false ? 0 : 1, String(row.updated_at ?? new Date().toISOString()));
+}
+registerPullSpec('product_packs', { cloudTable: 'product_packs', scope: 'tenant', apply: applyPack });
+registerPullSpec('product_qty_breaks', { cloudTable: 'product_qty_breaks', scope: 'tenant', apply: applyQtyBreak });
 async function pullCycle(
   supabase: NonNullable<ReturnType<typeof getSupabase>>,
   db: Database.Database

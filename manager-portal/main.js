@@ -235,26 +235,40 @@ ipcMain.handle('portal:locations', async () => {
 });
 
 
+// Server functions the shared panels may call. Each one checks the signed-in user's permissions itself.
+const PANEL_RPC = /^(pack_product_list|product_packs_json|save_product_packs|product_pack_history|ta_[a-z_]+|ct_[a-z_]+)$/;
+ipcMain.handle('portal:rpc', async (_e, name, args) => {
+  try {
+    requireAuth();
+    if (!PANEL_RPC.test(String(name))) throw new Error('Not allowed');
+    return { success: true, data: await sb(`/rest/v1/rpc/${name}`, { method: 'POST', body: args || {} }) };
+  } catch (e) { return { success: false, error: String(e.message || e) }; }
+});
+
 ipcMain.handle('portal:inventory', async () => {
   try {
     requireAuth();
     const rows = await sb('/rest/v1/inventory_cloud?select=id,location_id,barcode,name,category,price,quantity,reorder_point,updated_at&order=name');
-    return { success: true, items: rows || [] };
+    const packs = await sb('/rest/v1/product_packs?is_active=is.true&select=*&order=sort_order').catch(() => []);
+    const byItem = new Map();
+    for (const p of packs || []) { const l = byItem.get(p.product_barcode); if (l) l.push(p); else byItem.set(p.product_barcode, [p]); }
+    return { success: true, items: (rows || []).map((r) => ({ ...r, packs: byItem.get(r.barcode) || [] })) };
   } catch (e) { return { success: false, error: String(e.message || e) }; }
 });
 
 
-ipcMain.handle('portal:adjustStock', async (_e, { location_id, barcode, delta, reason } = {}) => {
+ipcMain.handle('portal:adjustStock', async (_e, { location_id, barcode, delta, reason, pack } = {}) => {
   try {
     requireAuth();
     if (!location_id || !barcode) throw new Error('location_id + barcode required');
     const d = Number(delta);
-    if (!d) throw new Error('delta must be a non-zero number');
+    if (!d || !Number.isInteger(d)) throw new Error('delta must be a whole, non-zero number');
     await sb('/rest/v1/stock_movements_cloud', {
       method: 'POST',
       body: {
         movement_uid: randomUUID(), tenant_id: session.tenant_id, location_id,
         register_id: 'manager', barcode, delta: d, reason: (reason || 'manual'),
+        ...(pack ? { pack_uid: pack.uid, pack_qty: pack.qty } : {}),
       },
     });
     

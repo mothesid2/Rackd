@@ -6,6 +6,8 @@ import { getCurrentSession } from './auth';
 import { assertWritable } from '../supabase/licenseCheck';
 import { enqueueInventorySnapshot, enqueueStockMovement } from '../supabase/sync';
 import { requirePermission } from '../permissions';
+import { barcodeOwner, findByBarcode, listPacks, moveToBarcode, withPacks } from '../packs';
+import { packsToOrder } from '../../shared/packs';
 
 type NewProductInput = {
   barcode?: string; name: string; category?: string; vendor?: string;
@@ -16,6 +18,10 @@ type NewProductInput = {
 
 export function insertProduct(db: ReturnType<typeof getDb>, product: NewProductInput): number | bigint {
   let newId: number | bigint = 0;
+  if (product.barcode) {
+    const pack = db.prepare('SELECT name FROM product_packs WHERE barcode = ? AND is_active = 1').get(product.barcode) as { name: string } | undefined;
+    if (pack) throw new Error(`Barcode ${product.barcode} already belongs to a pack named ${pack.name}`);
+  }
   db.transaction(() => {
     const result = db
       .prepare(
@@ -59,7 +65,7 @@ export function registerProductHandlers(): void {
       }
       sql += ' ORDER BY name';
       const rows = db.prepare(sql).all(...params);
-      return { success: true, products: rows };
+      return { success: true, products: withPacks(db, rows as Record<string, unknown>[]) };
     } catch (err) {
       return { success: false, error: String(err) };
     }
@@ -68,24 +74,7 @@ export function registerProductHandlers(): void {
   ipcMain.handle('products:getByBarcode', async (_event, barcode: string) => {
     try {
       const db = getDb();
-      let product = db.prepare('SELECT * FROM products WHERE barcode = ?').get(barcode) as Record<string, unknown> | undefined;
-      
-      if (!product) {
-        const v = db.prepare('SELECT * FROM product_variants WHERE barcode = ? AND is_active = 1').get(barcode) as {
-          id: number; product_id: number; label: string; price: number; stock_qty: number; sku: string;
-        } | undefined;
-        if (v) {
-          const parent = db.prepare('SELECT * FROM products WHERE id = ?').get(v.product_id) as Record<string, unknown> | undefined;
-          if (parent) {
-            product = {
-              ...parent, name: `${parent.name} — ${v.label}`,
-              price: v.price, stock_qty: v.stock_qty,
-              variant_id: v.id, variant_sku: v.sku, variant_label: v.label,
-            };
-          }
-        }
-      }
-      return { success: true, product };
+      return { success: true, product: findByBarcode(db, barcode) };
     } catch (err) {
       return { success: false, error: String(err) };
     }
@@ -164,7 +153,7 @@ export function registerProductHandlers(): void {
           'SELECT * FROM products WHERE name LIKE ? OR barcode LIKE ? OR category LIKE ? ORDER BY name LIMIT 30'
         )
         .all(like, like, like);
-      return { success: true, products };
+      return { success: true, products: withPacks(db, products as Record<string, unknown>[]) };
     } catch (err) {
       return { success: false, error: String(err) };
     }
@@ -225,6 +214,11 @@ export function registerProductHandlers(): void {
         
         enqueueInventorySnapshot(id, 'manual', db);
         const newBarcode = fields.includes('barcode') ? ((data.barcode as string | null) || null) : null;
+        if (fields.includes('barcode') && newBarcode !== prevBarcode) {
+          const owner = newBarcode ? barcodeOwner(db, newBarcode, { productId: id }) : null;
+          if (owner) throw new Error(`Barcode ${newBarcode} is already used by ${owner}`);
+          moveToBarcode(db, id, prevBarcode, newBarcode);
+        }
         if (newBarcode && newBarcode !== prevBarcode) {
           // Barcode rotated (e.g. a new lottery pack): the stock ledger is keyed by barcode, so carry the full
           // current count onto the new barcode instead of leaving it at zero.
@@ -241,9 +235,10 @@ export function registerProductHandlers(): void {
     }
   });
 
-  ipcMain.handle('products:adjustStock', async (_event, id: number, delta: number, _reason: string, override?: string) => {
+  ipcMain.handle('products:adjustStock', async (_event, id: number, delta: number, _reason: string, override?: string, pack?: { uid: string; qty: number } | null) => {
     try {
       const w = assertWritable('inventory_edit'); if (!w.ok) return { success: false, error: w.error };
+      if (!Number.isInteger(delta) || !delta) return { success: false, error: 'Enter a whole number of units' };
       const db = getDb();
       const perm = requirePermission('inventory_adjust', { override, action: 'inventory_adjust' }, db);
       if (!perm.ok) return { success: false, error: perm.error, needsOverride: perm.needsOverride };
@@ -254,7 +249,7 @@ export function registerProductHandlers(): void {
         
         enqueueInventorySnapshot(id, 'manual', db);
         
-        enqueueStockMovement(id, delta, 'manual', db);
+        enqueueStockMovement(id, delta, 'manual', db, pack ?? null);
       })();
       return { success: true };
     } catch (err) {
@@ -298,7 +293,7 @@ export function registerProductHandlers(): void {
     try {
       const db = getDb();
       const rows = db.prepare(`
-        SELECT ti.qty, ti.unit_price, ti.line_total,
+        SELECT ti.qty, ti.unit_price, ti.line_total, ti.pack_name, ti.pack_qty, ti.units_per_pack,
                t.id AS txn_id, t.created_at, t.payment_method,
                COALESCE(NULLIF(TRIM(u.name), ''), u.username) AS cashier_name
         FROM transaction_items ti
@@ -370,6 +365,7 @@ export function registerProductHandlers(): void {
         const runningOut = daysRemaining != null && daysRemaining <= 14;
         if (!lowStock && !runningOut) continue;
 
+        const pack = listPacks(db, r.id).find((k) => k.is_default_receiving) ?? null;
         let priority: 'CRITICAL' | 'URGENT' | 'NORMAL' = 'NORMAL';
         if (daysRemaining != null) {
           if (daysRemaining <= 3) priority = 'CRITICAL';
@@ -383,6 +379,8 @@ export function registerProductHandlers(): void {
           sold_30d: r.sold, daily_velocity: Math.round(velocity * 100) / 100,
           days_remaining: daysRemaining == null ? null : Math.floor(daysRemaining),
           suggested_qty: suggestedQty, priority,
+          pack: pack ? { name: pack.name, units_per_pack: pack.units_per_pack } : null,
+          suggested_packs: pack ? packsToOrder(suggestedQty, pack.units_per_pack) : null,
         });
       }
 

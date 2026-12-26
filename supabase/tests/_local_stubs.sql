@@ -83,6 +83,44 @@ create trigger trg_override_log_immutable before update or delete on public.perm
 create table if not exists public.inventory_cloud (
   id bigint generated always as identity, tenant_id uuid not null, location_id uuid, barcode text, name text, category text,
   price numeric(12,2), quantity integer not null default 0, updated_at timestamptz not null default now(), primary key (tenant_id, id));
+alter table public.inventory_cloud add column if not exists register_id text, add column if not exists vendor text, add column if not exists cost numeric(12,2),
+  add column if not exists cloud_id bigint, add column if not exists is_active boolean default true, add column if not exists reorder_point integer;
+create or replace function public.is_manager() returns boolean language sql stable as
+$$ select coalesce(auth.jwt() ->> 'kind', 'register') = 'manager' $$;
+create table if not exists public.stock_movements_cloud (
+  movement_uid uuid primary key, tenant_id uuid not null, location_id uuid, register_id text, product_id bigint, barcode text, sku text,
+  delta integer not null, reason text not null, created_at timestamptz not null default now(), updated_at timestamptz not null default now(),
+  cloud_id bigint generated always as identity);
+create table if not exists public.transactions_cloud (
+  id bigint not null, tenant_id uuid not null, location_id uuid, register_id text not null default '', cashier_id integer, cashier_name text, customer_id integer,
+  subtotal numeric(12,2) not null default 0, tax_rate numeric(6,4) not null default 0, tax_amount numeric(12,2) not null default 0,
+  discount_amount numeric(12,2) not null default 0, total numeric(12,2) not null default 0, payment_method text, payment_status text, tip_amount numeric(12,2),
+  original_txn_id bigint, created_at timestamptz not null default now(), updated_at timestamptz not null default now(),
+  cloud_id bigint generated always as identity, primary key (tenant_id, register_id, id));
+create table if not exists public.transaction_items_cloud (
+  id bigint not null, tenant_id uuid not null, location_id uuid, register_id text not null default '', transaction_id bigint not null, product_id integer,
+  variant_id integer, qty integer not null default 1, unit_price numeric(12,2) not null default 0, line_total numeric(12,2) not null default 0,
+  description text, category text, created_at timestamptz not null default now(), updated_at timestamptz not null default now(),
+  cloud_id bigint generated always as identity, primary key (tenant_id, register_id, id));
+create table if not exists public.cash_drawer_sessions_cloud (
+  id bigint not null, tenant_id uuid not null, location_id uuid, register_id text not null default '', employee_id integer, cashier_name text, event text not null,
+  amount numeric(12,2) not null default 0, note text, opened_at timestamptz, created_at timestamptz not null default now(), updated_at timestamptz not null default now(),
+  primary key (tenant_id, register_id, id));
+create table if not exists public.z_reports_cloud (
+  id bigint not null, tenant_id uuid not null, location_id uuid, register_id text not null, generated_at timestamptz not null, shift_opened_at timestamptz,
+  created_at timestamptz not null default now(), primary key (tenant_id, register_id, id));
+create table if not exists public.time_clock_cloud (
+  uid uuid not null, tenant_id uuid not null, location_id uuid, register_id text, employee_uid uuid not null, employee_name text, clock_in timestamptz,
+  clock_out timestamptz, deleted boolean not null default false, created_at timestamptz not null default now(), updated_at timestamptz not null default now(),
+  cloud_id bigint generated always as identity, primary key (tenant_id, uid));
+do $$
+declare t text; own text := '(tenant_id = public.current_tenant_id() and (public.is_manager() or location_id = public.current_location_id()))';
+begin
+  foreach t in array array['inventory_cloud', 'stock_movements_cloud', 'transactions_cloud', 'transaction_items_cloud', 'cash_drawer_sessions_cloud', 'z_reports_cloud', 'time_clock_cloud', 'employees_cloud', 'employee_permissions_cloud'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('create policy %I on public.%I for all to authenticated using (%s) with check (%s)', t || '_own', t, own, own);
+  end loop;
+end $$;
 create table if not exists public.storefront_customers (
   id uuid primary key, first_name text, last_name text, age_verified boolean not null default false, age_verified_at timestamptz);
 create table if not exists public.storefront_products (

@@ -187,6 +187,7 @@
 
   <script src="../shared.js"></script>
   <script src="../shared-ui-kit.js"></script>
+  <script src="../rackd-core.js"></script>
   <script>
     let currentPage = 1;
     let totalResults = 0;
@@ -523,7 +524,7 @@
         <div class="receipt-item-row">
           <div>
             <div style="font-weight:600">${esc(item.product_name || 'Item')}</div>
-            <div style="font-size:12px;color:var(--muted)">${item.qty} × ${fmt(item.unit_price)}</div>
+            <div style="font-size:12px;color:var(--muted)">${item.pack_name && item.pack_qty ? `${item.pack_qty} × ${esc(RackdCore.packLabel({ name: item.pack_name, units_per_pack: item.units_per_pack }))} @ ${fmt(item.line_total / item.pack_qty)}` : `${item.qty} × ${fmt(item.unit_price)}`}</div>
           </div>
           <div style="font-weight:600">${fmt(item.line_total)}</div>
         </div>

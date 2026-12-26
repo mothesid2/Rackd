@@ -72,7 +72,7 @@
     <div class="drop-zone-wrap">
       <div class="drop-zone" id="dropZone">
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:24px;height:24px;margin:0 auto 6px;display:block"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-        Drag &amp; drop CSV file here to import products
+        Drag &amp; drop a CSV file here to import products, or packs (columns: item_barcode, pack_name, units_per_pack, pack_barcode, cost, price, default_receiving, sellable)
       </div>
     </div>
 
@@ -88,12 +88,13 @@
               <th data-sort="price">Price <span class="sort-icon"></span></th>
               <th data-sort="cost">Cost <span class="sort-icon"></span></th>
               <th data-sort="stock_qty">Stock <span class="sort-icon"></span></th>
+              <th>Packs</th>
               <th data-sort="low_stock_threshold">Min <span class="sort-icon"></span></th>
               <th>Adjust</th>
             </tr>
           </thead>
           <tbody id="invBody">
-            <tr><td colspan="9" style="text-align:center;color:var(--muted);padding:24px">Loading…</td></tr>
+            <tr><td colspan="10" style="text-align:center;color:var(--muted);padding:24px">Loading…</td></tr>
           </tbody>
         </table>
       </div>
@@ -148,8 +149,14 @@
       <div style="font-size:14px;color:var(--ink-2);margin-bottom:14px" id="adjProductName"></div>
       <div class="form-group">
         <label>Quantity Change (+ to add, - to remove)</label>
-        <input type="number" id="adjDelta" value="0" />
+        <input type="number" id="adjDelta" step="1" value="0" oninput="showAdjustTotal()" />
       </div>
+      <div class="form-group" id="adjPackWrap" style="display:none">
+        <label id="adjPackLabel">Packs</label>
+        <div style="display:flex;gap:8px"><input type="number" id="adjPacks" step="1" value="0" oninput="showAdjustTotal()" />
+        <select id="adjPackSel" onchange="showAdjustTotal()" aria-label="Pack"></select></div>
+      </div>
+      <div id="adjTotal" style="font-size:13px;color:var(--accent);margin-bottom:12px"></div>
       <div class="form-group">
         <label>Reason</label>
         <input type="text" id="adjReason" placeholder="Damaged, counted, etc." />
@@ -162,6 +169,19 @@
   </div>
 
   
+  <div class="modal-overlay" id="packsModal" style="display:none">
+    <div class="modal" style="max-width:940px;width:97%;max-height:90vh;overflow-y:auto">
+      <button class="modal-close" onclick="closeModal('packsModal')" data-tooltip="Close" aria-label="Close">×</button>
+      <div class="modal-title" id="packsTitle">Packs</div>
+      <p style="font-size:13px;color:var(--muted);margin-bottom:12px">Stock is always counted in single units. A pack says how many units it holds.</p>
+      <div id="packEditor"></div>
+      <div class="modal-actions">
+        <button class="btn btn-gray" onclick="closeModal('packsModal')">Cancel</button>
+        <button class="btn btn-navy" id="packsSaveBtn" onclick="savePackEdits()">Save Packs</button>
+      </div>
+    </div>
+  </div>
+
   <div class="modal-overlay" id="historyModal" style="display:none">
     <div class="modal" style="max-width:620px;width:95%">
       <button class="modal-close" onclick="closeModal('historyModal')" data-tooltip="Close" aria-label="Close">×</button>
@@ -222,6 +242,8 @@
 
   <script src="../shared.js"></script>
   <script src="../shared-ui-kit.js"></script>
+  <script src="../rackd-core.js"></script>
+  <script src="../pack-editor.js"></script>
   <script>
     let products = [];
     let sortKey = 'name';
@@ -267,6 +289,13 @@
         const file = e.dataTransfer.files[0];
         if (!file || !file.name.endsWith('.csv')) { showToast('Please drop a CSV file', 'error'); return; }
         const text = await file.text();
+        if (/(^|,)\s*pack_name\s*(,|$)/i.test(text.replace(/^\uFEFF/, '').split(/\r?\n/)[0])) {
+          const r = await window.api.importPacksCSV(text);
+          if (!r.success) { showToast(r.error || 'Import failed', 'error'); return; }
+          showToast(`Imported ${r.imported} packs for ${r.items} items${r.errors.length ? `. ${r.errors.length} rows skipped: ${r.errors.slice(0, 3).join(' | ')}` : ''}`, r.errors.length ? 'warning' : 'success');
+          loadProducts();
+          return;
+        }
         const res = await window.api.importProductsCSV(text);
         if (res.success) {
           showToast(`Imported ${res.imported} products`, 'success');
@@ -282,7 +311,7 @@
     });
 
     async function loadProducts() {
-      document.getElementById('invBody').innerHTML = RackdUI.skeleton.tableRowsHtml(9, 10);
+      document.getElementById('invBody').innerHTML = RackdUI.skeleton.tableRowsHtml(10, 10);
       const res = await window.api.getProducts();
       if (!res.success) { showToast(res.error, 'error'); return; }
       products = res.products;
@@ -335,7 +364,7 @@
 
       const tbody = document.getElementById('invBody');
       if (filtered.length === 0) {
-        tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:24px">No products found</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;color:var(--muted);padding:24px">No products found</td></tr>';
         return;
       }
 
@@ -351,13 +380,15 @@
             ${isManager ? `<td>${fmt(p.cost)}</td>` : ''}
             <td>
               ${isLow ? `<span style="color:var(--warn)">⚠</span> ` : ''}
-              <strong style="color:${isLow ? 'var(--warn)' : 'var(--ink)'}">${p.stock_qty}</strong>
+              <strong style="color:${isLow ? 'var(--warn)' : 'var(--ink)'}">${esc(RackdCore.formatStock(p.stock_qty, RackdCore.defaultPack(p.packs)))}</strong>
             </td>
+            <td style="font-size:12px;color:var(--muted)">${esc(RackdCore.packStructure(p.packs)) || '—'}</td>
             <td>${p.low_stock_threshold}</td>
             <td>
               <div style="display:flex;gap:5px;flex-wrap:wrap" onclick="event.stopPropagation()">
                 ${isManager ? `<button class="btn btn-gray" style="padding:5px 8px;font-size:12px"
-                  onclick="openAdjust(${p.id}, '${esc(p.name).replace(/'/g,"\\'")}')">Adjust</button>` : ''}
+                  onclick="openAdjust(${p.id}, '${esc(p.name).replace(/'/g,"\\'")}')">Adjust</button>
+                <button class="btn btn-gray" style="padding:5px 8px;font-size:12px" onclick="openPacks(${p.id})">Packs</button>` : ''}
                 <button class="btn btn-navy" style="padding:5px 8px;font-size:12px"
                   onclick="printTag(${p.id})">Tag</button>
                 ${isManager ? `<button class="btn" style="padding:5px 8px;font-size:12px;background:var(--bad-dim);color:var(--bad);border:1px solid var(--bad)"
@@ -375,15 +406,31 @@
       document.getElementById('adjProductName').textContent = name;
       document.getElementById('adjDelta').value = '0';
       document.getElementById('adjReason').value = '';
+      const packs = (products.find(p => p.id === id) || {}).packs || [];
+      document.getElementById('adjPackWrap').style.display = packs.length ? '' : 'none';
+      document.getElementById('adjPacks').value = '0';
+      document.getElementById('adjPackSel').innerHTML = packs.map(k => `<option value="${esc(k.uid)}">${esc(RackdCore.packLabel(k))}</option>`).join('');
+      showAdjustTotal();
       openModal('adjustModal');
     }
 
-    async function saveAdjustment() {
-      const delta = parseInt(document.getElementById('adjDelta').value);
-      const reason = document.getElementById('adjReason').value.trim();
-      if (isNaN(delta) || delta === 0) { showToast('Enter a non-zero quantity', 'warning'); return; }
+    function adjustEntry() {
+      const packs = (products.find(p => p.id === adjProductId) || {}).packs || [];
+      const pack = packs.find(k => k.uid === document.getElementById('adjPackSel').value);
+      const loose = Number(document.getElementById('adjDelta').value || 0), count = Number(document.getElementById('adjPacks').value || 0);
+      if (!Number.isInteger(loose) || !Number.isInteger(count)) return null;
+      return { delta: loose + (pack ? count * pack.units_per_pack : 0), pack: pack && count ? { uid: pack.uid, qty: count } : null };
+    }
+    function showAdjustTotal() {
+      const e = adjustEntry();
+      document.getElementById('adjTotal').textContent = !e ? 'Whole units only' : e.pack ? `Total change: ${e.delta > 0 ? '+' : ''}${e.delta} units` : '';
+    }
 
-      const res = await window.api.adjustStock(adjProductId, delta, reason);
+    async function saveAdjustment() {
+      const entry = adjustEntry();
+      const reason = document.getElementById('adjReason').value.trim();
+      if (!entry || entry.delta === 0) { showToast('Enter a whole, non-zero quantity', 'warning'); return; }
+      const res = await window.api.adjustStock(adjProductId, entry.delta, reason, undefined, entry.pack);
       if (res.success) {
         showToast('Stock adjusted', 'success');
         closeModal('adjustModal');
@@ -391,6 +438,33 @@
       } else {
         showToast(res.error || 'Failed', 'error');
       }
+    }
+
+    let packEditor = null, packProductId = null;
+    function openPacks(id) {
+      const p = products.find(x => x.id === id);
+      if (!p) return;
+      packProductId = id;
+      document.getElementById('packsTitle').textContent = `Packs: ${p.name}`;
+      packEditor = RackdPackEditor.mount(document.getElementById('packEditor'), {
+        packs: p.packs, breaks: p.qty_breaks, unitPrice: p.price,
+        history: async (uid) => { const r = await window.api.packHistory(uid); return r.success ? r.count : 0; },
+        printLabel: async (k) => {
+          const r = await window.api.printBarcodeTags([{ id: p.id, name: `${p.name} ${RackdCore.packLabel(k)}`, barcode: k.barcode, price: RackdCore.packPrice(k, p.price), qty: 1 }]);
+          showToast(r.success ? 'Label printed' : r.error || 'Print failed', r.success ? 'success' : 'warning');
+        },
+        warn: (m) => showToast(m, 'warning'),
+      });
+      openModal('packsModal');
+    }
+    async function savePackEdits() {
+      const v = packEditor.value();
+      if (v.errors.length) { showToast(v.errors[0], 'warning'); return; }
+      const r = await window.api.savePacks(packProductId, v.packs, v.breaks);
+      if (!r.success) { showToast(r.error || 'Failed', 'error'); return; }
+      showToast('Packs saved', 'success');
+      closeModal('packsModal');
+      loadProducts();
     }
 
     async function printTag(productId) {
@@ -431,7 +505,7 @@
         return `<tr>
           <td>${dateStr}<br><span style="font-size:12px;color:var(--faint)">${timeStr}</span></td>
           <td>#${r.txn_id}</td>
-          <td>${r.qty}</td>
+          <td>${r.qty}${r.pack_name && r.pack_qty ? `<br><span style="font-size:12px;color:var(--faint)">${r.pack_qty} × ${esc(RackdCore.packLabel({ name: r.pack_name, units_per_pack: r.units_per_pack }))}</span>` : ''}</td>
           <td>${fmt(r.unit_price)}</td>
           <td><strong>${fmt(r.line_total)}</strong></td>
           <td style="text-transform:capitalize">${r.payment_method || '—'}</td>

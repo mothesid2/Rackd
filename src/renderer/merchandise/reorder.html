@@ -100,6 +100,7 @@
   </div>
 
   <script src="../shared.js"></script>
+  <script src="../rackd-core.js"></script>
   <script src="../shared-ui-kit.js"></script>
   <script>
     document.addEventListener('DOMContentLoaded', () => {
@@ -134,11 +135,11 @@
             <td><span class="pri ${r.priority}">${r.priority}</span></td>
             <td><strong>${esc(r.name)}</strong>${r.category ? `<div style="font-size:11px;color:var(--faint)">${esc(r.category)}</div>` : ''}</td>
             <td>${esc(r.vendor || '—')}</td>
-            <td class="num">${r.current_stock}</td>
+            <td class="num">${esc(RackdCore.formatStock(r.current_stock, r.pack))}</td>
             <td class="num">${r.sold_30d}</td>
             <td class="num">${r.daily_velocity.toFixed(2)}</td>
             <td class="num">${r.days_remaining == null ? '—' : r.days_remaining}</td>
-            <td class="num"><strong>${r.suggested_qty}</strong></td>
+            <td class="num"><strong>${r.pack ? `${r.suggested_packs} ${esc(RackdCore.plural(r.pack.name.toLowerCase(), r.suggested_packs))}` : r.suggested_qty}</strong>${r.pack ? `<div style="font-size:11px;color:var(--faint)">${r.suggested_packs * r.pack.units_per_pack} units (need ${r.suggested_qty})</div>` : ''}</td>
           </tr>
         `).join('');
       }

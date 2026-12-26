@@ -949,6 +949,7 @@
 
   <script src="../shared.js"></script>
   <script src="../shared-ui-kit.js"></script>
+  <script src="../rackd-core.js"></script>
   <script src="../lib/writeGuard.js"></script>
   <script src="../lib/licenseUi.js"></script>
   <script src="../lib/syncUi.js"></script>
@@ -1254,7 +1255,7 @@
                 <div class="tile-name">${esc(p.name)}</div>
                 <div class="tile-price">${fmt(p.price)}</div>
                 <div class="tile-stock ${isOut ? 'out' : isLow ? 'low' : ''}">
-                  ${isOut ? '⚠ Out of stock' : isLow ? `⚠ ${p.stock_qty} left` : `${p.stock_qty} in stock`}
+                  ${isOut ? '⚠ Out of stock' : isLow ? `⚠ ${p.stock_qty} left` : `${esc(RackdCore.formatStock(p.stock_qty, RackdCore.defaultPack(p.packs)))} in stock`}
                 </div>
               </div>
             `;
@@ -1274,19 +1275,25 @@
       if (product) addToCart(product);
     }
 
+    // product.pack is set when a pack's own barcode was scanned: that pack is what gets rung up.
+    // A pack line keeps its quantity in packs here; completeSale turns it into base units.
     function addToCart(product) {
       const variantId = product.variant_id || null;
-      const existing = cart.find(i => i.product_id === product.id && (i.variant_id || null) === variantId);
+      const pack = product.pack || null;
+      if (pack && !pack.is_sellable) { showToast(`${RackdCore.packLabel(pack)} is not set up for sale. Scan the single item.`, 'warning'); return; }
+      const packUid = pack ? pack.uid : null;
+      const existing = cart.find(i => i.product_id === product.id && (i.variant_id || null) === variantId && (i.pack_uid || null) === packUid && i.qty > 0);
       if (existing) {
         existing.qty++;
-        existing.line_total = existing.qty * existing.unit_price;
+        priceLine(existing);
       } else {
-        cart.push({
+        const line = {
           product_id: product.id,
           variant_id: variantId,
           name: product.name,
           category: product.category || '',
           qty: 1,
+          base_price: product.price,
           unit_price: product.price,
           line_total: product.price,
           stock_qty: product.stock_qty,
@@ -1295,8 +1302,42 @@
           variant_sku: product.variant_sku || null,
           is_taxable: product.is_taxable != null ? !!product.is_taxable : true,
           pricing_group_uid: product.pricing_group_uid || null,
-        });
+          packs: variantId ? [] : (product.packs || []).filter(k => k.is_sellable),
+          qty_breaks: variantId ? [] : (product.qty_breaks || []),
+        };
+        setLinePack(line, pack);
+        cart.push(line);
       }
+      renderCart();
+    }
+
+    function setLinePack(line, pack) {
+      line.pack_uid = pack ? pack.uid : null;
+      line.pack_name = pack ? pack.name : null;
+      line.units_per_pack = pack ? pack.units_per_pack : null;
+      line.pack_label = pack ? RackdCore.packLabel(pack) : '';
+      line.priceOverridden = false;
+      priceLine(line);
+    }
+
+    // A pack price or a quantity break, never both: packs skip breaks, and both skip store group promos.
+    function priceLine(line) {
+      if (line.base_price != null && !line.priceOverridden) {
+        const pack = line.pack_uid && (line.packs || []).find(k => k.uid === line.pack_uid);
+        line.unit_price = pack ? RackdCore.packPrice(pack, line.base_price) : RackdCore.breakPrice(line.base_price, line.qty, line.qty_breaks);
+        line.break_applied = !pack && line.unit_price < line.base_price;
+      }
+      line.line_total = round2(line.qty * line.unit_price);
+    }
+
+    function lineBaseUnits(i) { return i.qty * (i.units_per_pack || 1); }
+    function lineName(i) { return i.pack_label ? `${i.name} (${i.pack_label})` : i.name; }
+
+    function changeLinePack(idx, uid) {
+      const line = cart[idx];
+      const clash = cart.find((o, n) => n !== idx && o.qty > 0 && o.product_id === line.product_id && (o.variant_id || null) === (line.variant_id || null) && (o.pack_uid || '') === uid);
+      if (clash) { clash.qty += line.qty; priceLine(clash); cart.splice(idx, 1); }
+      else setLinePack(line, (line.packs || []).find(k => k.uid === uid) || null);
       renderCart();
     }
 
@@ -1372,7 +1413,7 @@
       for (const l of staged.lines) {
         let product = null;
         if (l.barcode) { const p = await window.api.getProductByBarcode(l.barcode); product = p && p.success ? p.product : null; }
-        if (product) { for (let n = 0; n < l.qty; n++) addToCart(product); continue; }
+        if (product) { if (l.pack_uid) product.pack = (product.packs || []).find(k => k.uid === l.pack_uid) || null; for (let n = 0; n < l.qty; n++) addToCart(product); continue; }
         cart.push({
           product_id: null, variant_id: null, name: l.name, category: l.category || 'Online order', qty: l.qty,
           unit_price: l.unit_price, line_total: l.unit_price * l.qty, stock_qty: 9999, age_restricted: 0, misc: true, is_taxable: true, pricing_group_uid: null,
@@ -1482,6 +1523,10 @@
             <td>
               <strong>${esc(item.name)}</strong>
               ${isReturn ? '<span style="font-size:11px;font-weight:700;color:var(--bad);margin-left:6px;background:var(--bad-dim);padding:1px 5px;border-radius:3px">RETURN</span>' : ''}
+              ${!isReturn && item.packs && item.packs.length ? `<div style="margin-top:4px"><select onchange="changeLinePack(${idx}, this.value)" aria-label="Sell as" style="font-size:12px;padding:3px 6px;width:auto">
+                <option value="">Single unit</option>${item.packs.map(k => `<option value="${esc(k.uid)}"${k.uid === item.pack_uid ? ' selected' : ''}>${esc(RackdCore.packLabel(k))}</option>`).join('')}</select></div>` : ''}
+              ${item.pack_label ? `<div style="font-size:11px;color:var(--muted);margin-top:2px">${lineBaseUnits(item)} units</div>` : ''}
+              ${item.break_applied ? '<div style="font-size:11px;color:var(--good);margin-top:2px">Quantity price</div>' : ''}
               ${item.is_taxable === false ? '<span style="font-size:11px;font-weight:700;color:var(--info);margin-left:6px;background:var(--info-dim);padding:1px 5px;border-radius:3px">NON-TAXABLE</span>' : ''}
             </td>
             <td>
@@ -1518,8 +1563,9 @@
       const item = cart[priceEditIdx];
       if (item) {
         item.unit_price = v;
-        item.line_total = +(v * item.qty).toFixed(2);
         item.priceOverridden = true;
+        item.break_applied = false;
+        priceLine(item);
       }
       closeModal('priceEditModal');
       renderCart();
@@ -1529,7 +1575,7 @@
       const qty = parseInt(val) || 1;
       if (qty === 0) { removeItem(idx); return; }
       cart[idx].qty = qty;
-      cart[idx].line_total = qty * cart[idx].unit_price;
+      priceLine(cart[idx]);
       renderCart();
     }
 
@@ -1575,7 +1621,7 @@
       if (b.kind === 'free_category' || b.kind === 'bogo_category') {
         const cat = (b.category || '').toLowerCase();
         const matches = cart.filter(i => cat && (i.category || '').toLowerCase().includes(cat));
-        return matches.length ? Math.min(...matches.map(i => i.unit_price)) : 0;
+        return matches.length ? Math.min(...matches.map(i => i.unit_price / (i.units_per_pack || 1))) : 0;
       }
       return 0;
     }
@@ -1687,7 +1733,7 @@
       const custName = attachedCustomer ? `${attachedCustomer.first_name} ${attachedCustomer.last_name}` : null;
       window.api.updateCustomerDisplay(cart.length ? {
         state: 'cart',
-        cart: cart.map(i => ({ name: i.name, qty: i.qty, total: i.line_total })),
+        cart: cart.map(i => ({ name: lineName(i), qty: i.qty, total: i.line_total })),
         subtotal, tax: taxAmount, discount: discountTotal, total,
         customer: custName,
       } : { state: 'idle', customer: custName });
@@ -1707,7 +1753,7 @@
       const skus = rule._skuSet || (rule._skuSet = new Set(rule.qualifying_skus || []));
       let units = 0, subtotal = 0;
       for (const it of cart) {
-        if (skus.has(it.barcode) || (it.variant_sku && skus.has(it.variant_sku))) { units += it.qty; subtotal += it.line_total; }
+        if (skus.has(it.barcode) || (it.variant_sku && skus.has(it.variant_sku))) { units += lineBaseUnits(it); subtotal += it.line_total; }
       }
       return { units, subtotal };
     }
@@ -1833,7 +1879,7 @@
     function groupPromoUnits(promo) {
       const units = [];
       for (const it of cart) {
-        if (it.qty > 0 && it.pricing_group_uid && it.pricing_group_uid === promo.pricing_group_uid) {
+        if (it.qty > 0 && !it.pack_uid && !it.break_applied && it.pricing_group_uid && it.pricing_group_uid === promo.pricing_group_uid) {
           for (let i = 0; i < it.qty; i++) units.push({ price: it.unit_price, is_taxable: it.is_taxable !== false });
         }
       }
@@ -2186,7 +2232,7 @@
         merchantId: termConfig.terminal_mid || '',
         terminalId: termConfig.terminal_tid || '',
         lineItems: cart.map(i => ({
-          name: i.name,
+          name: lineName(i),
           qty: i.qty,
           unitPrice: i.unit_price,
           total: i.line_total,
@@ -2204,7 +2250,7 @@
       
       await window.api.updateCustomerDisplay({
         state: 'card_processing',
-        cart: cart.map(i => ({ name: i.name, qty: i.qty, total: i.line_total })),
+        cart: cart.map(i => ({ name: lineName(i), qty: i.qty, total: i.line_total })),
         subtotal, tax: taxAmount, discount: discountTotal, total: chargeTotal,
       });
 
@@ -2281,9 +2327,12 @@
         items: cart.map(i => ({
           product_id: i.product_id || null,
           variant_id: i.variant_id || undefined,
-          qty: i.qty,
-          unit_price: i.unit_price,
+          qty: lineBaseUnits(i),
+          unit_price: i.units_per_pack ? i.line_total / lineBaseUnits(i) : i.unit_price,
           line_total: i.line_total,
+          pack_uid: i.pack_uid || i.sold_pack_uid || undefined,
+          pack_qty: i.pack_uid ? i.qty : undefined,
+          original_item_id: i.original_item_id || undefined,
           category: i.misc ? (i.category || undefined) : undefined,
         })),
         subtotal,
@@ -3039,20 +3088,29 @@
             <div style="font-size:12px;color:var(--faint);white-space:nowrap">Not refundable</div></div>`;
         }
         return `<div style="display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px solid var(--line-soft)">
-          <div><div style="font-weight:600">${esc(it.name)}</div><div style="font-size:11px;color:var(--muted)">${fmt(it.unit_price)} each · up to ${it.refundable_qty}</div></div>
-          <input type="number" class="refund-qty" data-i="${i}" min="0" max="${it.refundable_qty}" value="0" style="width:66px;text-align:center" oninput="calcRefund()" /></div>`;
+          <div><div style="font-weight:600">${esc(it.name)}</div><div style="font-size:11px;color:var(--muted)">${it.pack_name ? `${esc(RackdCore.packLabel({ name: it.pack_name, units_per_pack: it.units_per_pack }))} · ` : ''}${fmt(it.unit_price)} each · up to ${it.refundable_qty} units</div></div>
+          <div style="display:flex;gap:6px;align-items:center;font-size:11px;color:var(--muted)">
+          ${it.units_per_pack ? `<input type="number" class="refund-pack" data-i="${i}" min="0" value="0" aria-label="${esc(RackdCore.plural(it.pack_name, 2))}" style="width:60px;text-align:center" oninput="calcRefund()" /> ${esc(RackdCore.plural(it.pack_name, 2).toLowerCase())}` : ''}
+          <input type="number" class="refund-qty" data-i="${i}" min="0" max="${it.refundable_qty}" value="0" aria-label="Units" style="width:66px;text-align:center" oninput="calcRefund()" />${it.units_per_pack ? ' loose' : ''}</div></div>`;
       }).join('');
       calcRefund();
     }
 
+    // Base units to return for one receipt line: packs plus loose, never more than is left on it.
+    function refundUnits(i) {
+      const it = refundData.items[i];
+      const packInp = document.querySelector(`.refund-pack[data-i="${i}"]`), looseInp = document.querySelector(`.refund-qty[data-i="${i}"]`);
+      if (!looseInp) return 0;
+      const per = it.units_per_pack || 0;
+      const packs = packInp ? Math.max(0, Math.min(parseInt(packInp.value, 10) || 0, Math.floor(it.refundable_qty / per))) : 0;
+      const loose = Math.max(0, Math.min(parseInt(looseInp.value, 10) || 0, it.refundable_qty - packs * per));
+      if (packInp) packInp.value = packs;
+      looseInp.value = loose;
+      return packs * per + loose;
+    }
+
     function calcRefund() {
-      let sub = 0;
-      document.querySelectorAll('.refund-qty').forEach((inp) => {
-        const it = refundData.items[+inp.dataset.i];
-        let q = Math.max(0, Math.min(parseInt(inp.value, 10) || 0, it.refundable_qty));
-        inp.value = q;
-        sub += it.unit_price * q;
-      });
+      const sub = refundData.items.reduce((sum, it, i) => sum + it.unit_price * refundUnits(i), 0);
       const total = sub * (1 + (refundData.tax_rate || 0));
       document.getElementById('refundTotal').textContent = fmt(-total);
     }
@@ -3072,17 +3130,10 @@
     
     
     function refundProcess() {
-      const lines = [];
-      document.querySelectorAll('.refund-qty').forEach((inp) => {
-        const it = refundData.items[+inp.dataset.i];
-        const q = parseInt(inp.value, 10) || 0;
-        if (q > 0) lines.push(it);
-      });
+      const lines = refundData.items.map((it, i) => ({ it, q: refundUnits(i) })).filter(l => l.q > 0);
       if (!lines.length) { showToast('Select at least one item and quantity to refund', 'warning'); return; }
 
-      for (const it of lines) {
-        const q = parseInt(document.querySelector(`.refund-qty[data-i="${refundData.items.indexOf(it)}"]`).value, 10) || 0;
-        if (q <= 0) continue;
+      for (const { it, q } of lines) {
         cart.push({
           product_id: it.product_id,
           variant_id: null,
@@ -3090,7 +3141,9 @@
           category: it.category || '',
           qty: -q,
           unit_price: it.unit_price,
-          line_total: -(it.unit_price * q),
+          line_total: -round2(it.unit_price * q),
+          original_item_id: it.transaction_item_id,
+          sold_pack_uid: it.pack_uid || null,
           
           
           

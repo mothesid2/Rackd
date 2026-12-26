@@ -35,8 +35,14 @@ contextBridge.exposeInMainWorld('api', {
   addProduct: (product: object) => ipcRenderer.invoke('products:add', product),
   quickAddProductFromSale: (product: object) => ipcRenderer.invoke('products:quickAddFromSale', product),
   updateProduct: (id: number, data: object) => ipcRenderer.invoke('products:update', id, data),
-  adjustStock: (id: number, delta: number, reason: string) =>
-    ipcRenderer.invoke('products:adjustStock', id, delta, reason),
+  adjustStock: (id: number, delta: number, reason: string, override?: string, pack?: object | null) =>
+    ipcRenderer.invoke('products:adjustStock', id, delta, reason, override, pack),
+  savePacks: (productId: number, packs: object[], breaks?: object[]) => ipcRenderer.invoke('packs:save', productId, packs, breaks),
+  packHistory: (uid: string) => ipcRenderer.invoke('packs:history', uid),
+  importPacksCSV: (csvText: string) => ipcRenderer.invoke('packs:importCSV', csvText),
+  packReports: (args: object) => ipcRenderer.invoke('packs:reports', args),
+  costTrend: (productId: number) => ipcRenderer.invoke('packs:costTrend', productId),
+  reviewInvoiceCosts: (id: number) => ipcRenderer.invoke('invoices:reviewCosts', id),
   importProductsCSV: (csvText: string) => ipcRenderer.invoke('products:importCSV', csvText),
   clearProducts: () => ipcRenderer.invoke('products:clearAll'),
   deleteProduct: (id: number) => ipcRenderer.invoke('products:delete', id),

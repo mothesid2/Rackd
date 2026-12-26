@@ -1,22 +1,17 @@
 import { ipcMain, shell } from 'electron';
 import { getDb } from '../db/schema';
 import { getCurrentSession } from './auth';
-import { nowCT, todayCT } from '../utils/time';
+import { nowCT } from '../utils/time';
 import { assertWritable } from '../supabase/licenseCheck';
-import { enqueueInventorySnapshot, enqueueStockMovement } from '../supabase/sync';
-
-interface InvoiceItem {
-  product_id: number;
-  qty_received: number;
-  unit_cost: number;
-}
+import { receiveInvoice, type ReceiveLine } from '../packs';
 
 export function registerInvoiceHandlers(): void {
   ipcMain.handle('invoices:getAll', async (_event, filters?: { supplier?: string; start_date?: string; end_date?: string }) => {
     try {
       const db = getDb();
       let sql = `
-        SELECT i.*, COALESCE(NULLIF(TRIM(u.name), ''), u.username) AS received_by_name
+        SELECT i.*, COALESCE(NULLIF(TRIM(u.name), ''), u.username) AS received_by_name,
+          (SELECT COUNT(*) FROM invoice_items ii WHERE ii.invoice_id = i.id AND ii.cost_flagged = 1 AND ii.cost_reviewed_at IS NULL) AS cost_flags
         FROM invoices i
         LEFT JOIN users u ON i.received_by = u.id
         WHERE 1=1
@@ -105,8 +100,19 @@ export function registerInvoiceHandlers(): void {
     }
   });
 
+  ipcMain.handle('invoices:reviewCosts', async (_event, id: number) => {
+    try {
+      const role = getCurrentSession()?.role;
+      if (role !== 'manager' && role !== 'admin') return { success: false, error: 'Manager access required' };
+      getDb().prepare('UPDATE invoice_items SET cost_reviewed_at = ? WHERE invoice_id = ? AND cost_flagged = 1 AND cost_reviewed_at IS NULL').run(nowCT(), id);
+      return { success: true };
+    } catch (err) {
+      return { success: false, error: String(err) };
+    }
+  });
+
   ipcMain.handle('invoices:create', async (_event, data: {
-    supplier: string; invoice_number?: string; date?: string; items: InvoiceItem[];
+    supplier: string; invoice_number?: string; date?: string; items: ReceiveLine[];
   }) => {
     try {
       const w = assertWritable('invoice_edit'); if (!w.ok) return { success: false, error: w.error };
@@ -114,43 +120,8 @@ export function registerInvoiceHandlers(): void {
       const session = getCurrentSession();
       if (session?.role !== 'manager') return { success: false, error: 'Manager access required' };
 
-      const txn = db.transaction(() => {
-        const totalCost = data.items.reduce((s, i) => s + i.qty_received * i.unit_cost, 0);
-
-        const result = db.prepare(`
-          INSERT INTO invoices (supplier, invoice_number, date, total_cost, received_by)
-          VALUES (?, ?, ?, ?, ?)
-        `).run(
-          data.supplier,
-          data.invoice_number || null,
-          data.date || todayCT(),
-          totalCost,
-          session?.userId || null
-        );
-
-        const invoiceId = result.lastInsertRowid;
-
-        for (const item of data.items) {
-          db.prepare(`
-            INSERT INTO invoice_items (invoice_id, product_id, qty_received, unit_cost)
-            VALUES (?, ?, ?, ?)
-          `).run(invoiceId, item.product_id, item.qty_received, item.unit_cost);
-
-          db.prepare(`
-            UPDATE products
-            SET stock_qty = stock_qty + ?, cost = ?, updated_at = ?
-            WHERE id = ?
-          `).run(item.qty_received, item.unit_cost, nowCT(), item.product_id);
-          // Received stock must reach the other registers: record the movement and refresh the cloud snapshot.
-          enqueueStockMovement(item.product_id, item.qty_received, 'receive', db);
-          enqueueInventorySnapshot(item.product_id, 'manual', db);
-        }
-
-        return invoiceId;
-      });
-
-      const invoiceId = txn();
-      return { success: true, id: invoiceId };
+      const { id, flagged } = receiveInvoice(db, data, session?.userId || null);
+      return { success: true, id, flagged };
     } catch (err) {
       return { success: false, error: String(err) };
     }

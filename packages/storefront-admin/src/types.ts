@@ -15,7 +15,7 @@ export interface StorefrontItem {
   name: string | null; brand: string | null; flavor: string | null; size: string | null;
   price: number | null; image_url: string | null; category: string | null;
   status: ItemStatus; qty: number | null; available: number | null; sort_order: number;
-  read_only: boolean; pos_missing: boolean; updated_at: string;
+  read_only: boolean; pos_missing: boolean; updated_at: string; pack_uid: string | null; units_per_item: number;
 }
 
 export interface ItemInput {
@@ -23,7 +23,8 @@ export interface ItemInput {
   price: number; qty?: number | null; category?: string | null; image_url?: string | null; status?: ItemStatus;
 }
 
-export interface PosProduct { barcode: string; name: string; category: string | null; price: number; quantity: number; already_added: boolean }
+export interface PosProduct { barcode: string; name: string; category: string | null; price: number; quantity: number; already_added: boolean; packs?: PosPack[] }
+export interface PosPack { uid: string; label: string; price: number | null; units_per_pack: number; already_added: boolean }
 
 export interface Settings {
   location_id: string; enabled: boolean; paused: boolean; pause_reason: string | null; inventory_mode: InventoryMode;

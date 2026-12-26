@@ -22,5 +22,6 @@ for (const dir of TARGETS) {
   const js = fs.readFileSync(SRC.js, 'utf8');
   fs.writeFileSync(path.join(dir, 'shared-ui-kit.css'), css);
   fs.writeFileSync(path.join(dir, 'shared-ui-kit.js'), js);
+  fs.copyFileSync(path.join(root, 'shared-ui', 'pack-editor.js'), path.join(dir, 'pack-editor.js'));
   console.log(`synced -> ${path.relative(root, dir)}`);
 }

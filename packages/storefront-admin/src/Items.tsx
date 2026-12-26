@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import { messageFor, type StorefrontApi } from './api';
 import { sourceFor } from './inventory';
-import type { ItemInput, ItemStatus, Permissions, PosProduct, Settings, StorefrontItem } from './types';
+import type { ItemInput, ItemStatus, Permissions, PosPack, PosProduct, Settings, StorefrontItem } from './types';
 import { btnGhost, btnPrimary, Field, input, ListSkeleton, Modal, Notice, StatusChips, Tooltip, useResource, useToast, useWriteGuard } from './ui';
 import { compressImage, CSV_TEMPLATE, csvToItemRows, money, moveItem } from './util';
 
@@ -199,8 +199,8 @@ function PosPicker({ api, location, onClose, onAdded }: { api: StorefrontApi; lo
   const [q, setQ] = useState('');
   const res = useResource<PosProduct[]>(() => api.posProducts(location, q), [location, q]);
   const [added, setAdded] = useState<Set<string>>(new Set());
-  async function add(p: PosProduct) {
-    try { await api.addPosItem(location, p.barcode); setAdded((s) => new Set(s).add(p.barcode)); onAdded(); toast(`Added ${p.name}`); }
+  async function add(p: PosProduct, pack?: PosPack) {
+    try { await api.addPosItem(location, p.barcode, pack?.uid); setAdded((s) => new Set(s).add(pack?.uid ?? p.barcode)); onAdded(); toast(`Added ${p.name}${pack ? ` (${pack.label})` : ''}`); }
     catch (e) { toast(messageFor(e), 'error'); }
   }
   return (
@@ -212,9 +212,20 @@ function PosPicker({ api, location, onClose, onAdded }: { api: StorefrontApi; lo
           {(res.data ?? []).map((p) => {
             const done = p.already_added || added.has(p.barcode);
             return (
-              <li key={p.barcode} className="flex items-center justify-between gap-3 rounded-xl border border-line p-3">
+              <li key={p.barcode} className="rounded-xl border border-line p-3 grid gap-2">
+                <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0"><div className="font-semibold truncate">{p.name}</div><div className="text-xs text-smoke">{money(p.price)} · {p.quantity} in stock · {p.category ?? 'no category'}</div></div>
                 <button className={btnGhost} disabled={done} onClick={() => add(p)}>{done ? 'Added' : 'Add'}</button>
+                </div>
+                {(p.packs ?? []).map((k) => {
+                  const packDone = k.already_added || added.has(k.uid);
+                  return (
+                    <div key={k.uid} className="flex items-center justify-between gap-3 pl-4">
+                      <div className="text-sm">{k.label} <span className="text-xs text-smoke">{money(k.price ?? p.price * k.units_per_pack)} · {Math.floor(p.quantity / k.units_per_pack)} in stock</span></div>
+                      <button className={btnGhost} disabled={packDone} onClick={() => add(p, k)}>{packDone ? 'Added' : 'Add'}</button>
+                    </div>
+                  );
+                })}
               </li>
             );
           })}

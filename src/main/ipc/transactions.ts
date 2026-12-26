@@ -7,33 +7,14 @@ import { localCashierName, enqueueLocalRow, enqueueInventorySnapshot, enqueueSto
 import { getSupabase, isSupabaseConfigured } from '../supabase/client';
 import { assertWritable } from '../supabase/licenseCheck';
 import { requirePermission } from '../permissions';
+import { isPriceOverride, resolveSaleLine, type SaleLine } from '../packs';
 import { findCurrentOpenShift, getOrOpenCurrentShift, currentCashFloat } from '../shiftTotals';
 
 
 const REFUND_WINDOW_DAYS = 7;
 
 
-function isPriceOverride(db: ReturnType<typeof getDb>, item: TransactionItem): boolean {
-  let catalog: number | null = null;
-  if (item.variant_id) {
-    const v = db.prepare('SELECT price FROM product_variants WHERE id = ?').get(item.variant_id) as { price: number } | undefined;
-    catalog = v ? v.price : null;
-  } else if (item.product_id) {
-    const p = db.prepare('SELECT price FROM products WHERE id = ?').get(item.product_id) as { price: number } | undefined;
-    catalog = p ? p.price : null;
-  }
-  return catalog != null && Math.abs((item.unit_price || 0) - catalog) > 0.005;
-}
-
-interface TransactionItem {
-  product_id: number | null;
-  variant_id?: number;
-  qty: number;
-  unit_price: number;
-  line_total: number;
-  description?: string;   
-  category?: string;      
-}
+type TransactionItem = SaleLine;
 
 interface CreateTransactionData {
   customer_id?: number;
@@ -96,6 +77,39 @@ function loyaltyTier(lifetime: number, gold: boolean): string {
 }
 
 
+/**
+ * Units already returned per line of a receipt. Returns carry original_item_id; older ones only know the product, so
+ * they are spread over that product's lines in order. Needed because a carton and single packs can share a receipt.
+ */
+export function refundedByLine(db: ReturnType<typeof getDb>, originalTxnId: number): Map<number, number> {
+  const lines = db.prepare('SELECT id, product_id, qty FROM transaction_items WHERE transaction_id = ? AND qty > 0 ORDER BY id')
+    .all(originalTxnId) as { id: number; product_id: number | null; qty: number }[];
+  const back = db.prepare(`
+    SELECT ri.original_item_id, ri.product_id, SUM(ABS(ri.qty)) AS qty
+    FROM transaction_items ri JOIN transactions rt ON ri.transaction_id = rt.id
+    WHERE rt.original_txn_id = ? AND ri.qty < 0 GROUP BY ri.original_item_id, ri.product_id
+  `).all(originalTxnId) as { original_item_id: number | null; product_id: number | null; qty: number }[];
+  const out = new Map<number, number>();
+  for (const b of back) if (b.original_item_id != null) out.set(b.original_item_id, (out.get(b.original_item_id) ?? 0) + b.qty);
+  for (const b of back) {
+    if (b.original_item_id != null || b.product_id == null) continue;
+    let left = b.qty;
+    for (const l of lines) {
+      if (l.product_id !== b.product_id || left <= 0) continue;
+      const take = Math.min(left, l.qty - (out.get(l.id) ?? 0));
+      if (take > 0) { out.set(l.id, (out.get(l.id) ?? 0) + take); left -= take; }
+    }
+  }
+  return out;
+}
+
+function assertRefundable(db: ReturnType<typeof getDb>, item: SaleLine): void {
+  const line = db.prepare('SELECT transaction_id, product_id, qty FROM transaction_items WHERE id = ?').get(item.original_item_id) as
+    { transaction_id: number; product_id: number | null; qty: number } | undefined;
+  if (!line || line.product_id !== (item.product_id ?? null) || item.qty >= 0) throw new Error('That return does not match the original receipt');
+  if (-item.qty > line.qty - (refundedByLine(db, line.transaction_id).get(item.original_item_id as number) ?? 0)) throw new Error('More units returned than are left on the original receipt');
+}
+
 export function deleteTransactionReversed(db: ReturnType<typeof getDb>, id: number): { success: boolean; error?: string } {
   try {
     db.transaction(() => {
@@ -106,8 +120,8 @@ export function deleteTransactionReversed(db: ReturnType<typeof getDb>, id: numb
       if (!txn) throw new Error('Transaction not found');
 
       const items = db.prepare(
-        'SELECT id, product_id, qty FROM transaction_items WHERE transaction_id = ?'
-      ).all(id) as { id: number; product_id: number | null; qty: number }[];
+        'SELECT id, product_id, qty, pack_uid, pack_qty FROM transaction_items WHERE transaction_id = ?'
+      ).all(id) as { id: number; product_id: number | null; qty: number; pack_uid: string | null; pack_qty: number | null }[];
 
       
       for (const item of items) {
@@ -115,7 +129,7 @@ export function deleteTransactionReversed(db: ReturnType<typeof getDb>, id: numb
           db.prepare('UPDATE products SET stock_qty = stock_qty + ?, updated_at = ? WHERE id = ?')
             .run(item.qty, nowCT(), item.product_id);
           
-          enqueueStockMovement(item.product_id, item.qty, 'return', db);
+          enqueueStockMovement(item.product_id, item.qty, 'return', db, item.pack_uid && item.pack_qty ? { uid: item.pack_uid, qty: item.pack_qty } : null);
         }
       }
 
@@ -419,7 +433,9 @@ export function registerTransactionHandlers(): void {
         if (!perm.ok) return { success: false, error: perm.error, needsOverride: perm.needsOverride };
       }
       
-      if (data.items.some((it) => it.product_id && isPriceOverride(db, it))) {
+      const saleItems = data.items.map((it) => resolveSaleLine(db, it));
+      for (const it of saleItems) if (it.original_item_id) assertRefundable(db, it);
+      if (saleItems.some((it) => it.product_id && isPriceOverride(db, it))) {
         const perm = requirePermission('override_price', { override: overridePin, action: 'override_price' }, db);
         if (!perm.ok) return { success: false, error: perm.error, needsOverride: perm.needsOverride };
       }
@@ -460,11 +476,13 @@ export function registerTransactionHandlers(): void {
 
         const itemIds: number[] = [];
         const affectedProductIds = new Set<number>();
-        for (const item of data.items) {
+        for (const item of saleItems) {
           const itemRes = db.prepare(`
-            INSERT INTO transaction_items (transaction_id, product_id, variant_id, qty, unit_price, line_total, description, category)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-          `).run(txnId, item.product_id || null, item.variant_id || null, item.qty, item.unit_price, item.line_total, item.description || null, item.category || null);
+            INSERT INTO transaction_items (transaction_id, product_id, variant_id, qty, unit_price, line_total, description, category,
+              pack_uid, pack_name, pack_qty, units_per_pack, original_item_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(txnId, item.product_id || null, item.variant_id || null, item.qty, item.unit_price, item.line_total, item.description || null, item.category || null,
+            item.pack_uid ?? null, item.pack_name ?? null, item.pack_qty ?? null, item.units_per_pack ?? null, item.original_item_id ?? null);
           itemIds.push(itemRes.lastInsertRowid as number);
 
           
@@ -483,7 +501,8 @@ export function registerTransactionHandlers(): void {
             
             
             
-            enqueueStockMovement(item.product_id, -item.qty, item.qty < 0 ? 'return' : 'sale', db);
+            enqueueStockMovement(item.product_id, -item.qty, item.qty < 0 ? 'return' : 'sale', db,
+              item.pack_uid && item.pack_qty ? { uid: item.pack_uid, qty: item.pack_qty } : null);
           }
         }
 
@@ -633,26 +652,20 @@ export function registerTransactionHandlers(): void {
       const withinWindow = (Date.now() - new Date(txn.created_at as string).getTime()) <= REFUND_WINDOW_DAYS * 86400000;
 
       const lines = db.prepare(`
-        SELECT ti.id, ti.product_id, ti.qty, ti.unit_price,
+        SELECT ti.id, ti.product_id, ti.qty, ti.unit_price, ti.pack_uid, ti.pack_name, ti.units_per_pack,
                COALESCE(p.name || CASE WHEN v.label IS NOT NULL THEN ' - ' || v.label ELSE '' END, ti.description, 'Item') AS name,
                COALESCE(p.age_restricted, 0) AS age_restricted, p.category
         FROM transaction_items ti
         LEFT JOIN products p ON ti.product_id = p.id
         LEFT JOIN product_variants v ON ti.variant_id = v.id
         WHERE ti.transaction_id = ? AND ti.qty > 0
-      `).all(id) as { id: number; product_id: number | null; qty: number; unit_price: number; name: string; age_restricted: number; category: string | null }[];
+      `).all(id) as { id: number; product_id: number | null; qty: number; unit_price: number; pack_uid: string | null; pack_name: string | null; units_per_pack: number | null; name: string; age_restricted: number; category: string | null }[];
 
       
-      const refunded = db.prepare(`
-        SELECT ri.product_id, COALESCE(SUM(ABS(ri.qty)), 0) AS qty
-        FROM transaction_items ri JOIN transactions rt ON ri.transaction_id = rt.id
-        WHERE rt.original_txn_id = ? GROUP BY ri.product_id
-      `).all(id) as { product_id: number; qty: number }[];
-      const refundedOf: Record<number, number> = {};
-      for (const r of refunded) refundedOf[r.product_id] = r.qty;
+      const refundedOf = refundedByLine(db, id);
 
       const items = lines.map((l) => {
-        const already = l.product_id != null ? (refundedOf[l.product_id] || 0) : 0;
+        const already = refundedOf.get(l.id) ?? 0;
         const remaining = Math.max(0, l.qty - already);
         let refundable = true, reason = 'Returnable within 7 days';
         if (discounted) { refundable = false; reason = 'Discounted/promotional — final sale'; }
@@ -661,6 +674,7 @@ export function registerTransactionHandlers(): void {
         else if (remaining <= 0) { refundable = false; reason = 'Already refunded'; }
         return {
           transaction_item_id: l.id, product_id: l.product_id, name: l.name, qty: l.qty,
+          pack_uid: l.pack_uid, pack_name: l.pack_name, units_per_pack: l.units_per_pack,
           unit_price: l.unit_price, already_refunded: already, refundable_qty: refundable ? remaining : 0,
           refundable, reason,
         };
@@ -689,7 +703,7 @@ export function registerTransactionHandlers(): void {
   
   
   ipcMain.handle('transactions:refundItems', async (_event, payload: {
-    original_txn_id: number; manager_pin: string; items: { product_id: number; qty: number }[];
+    original_txn_id: number; manager_pin: string; items: { product_id: number; qty: number; transaction_item_id?: number }[];
     
     
     
@@ -713,30 +727,24 @@ export function registerTransactionHandlers(): void {
       if (!withinWindow) return { success: false, error: 'Past the 7-day return window' };
 
       const out = db.transaction(() => {
-        const refunded = db.prepare(`
-          SELECT ri.product_id, COALESCE(SUM(ABS(ri.qty)), 0) AS qty
-          FROM transaction_items ri JOIN transactions rt ON ri.transaction_id = rt.id
-          WHERE rt.original_txn_id = ? GROUP BY ri.product_id
-        `).all(origId) as { product_id: number; qty: number }[];
-        const refundedOf: Record<number, number> = {};
-        for (const r of refunded) refundedOf[r.product_id] = r.qty;
+        const refundedOf = refundedByLine(db, origId);
 
-        const validated: { product_id: number; variant_id: number | null; qty: number; unit_price: number; description: string; category: string | null }[] = [];
+        const validated: { item_id: number; product_id: number; variant_id: number | null; qty: number; unit_price: number; description: string; category: string | null }[] = [];
         let subtotal = 0;
         for (const req of payload?.items || []) {
           const line = db.prepare(`
             SELECT ti.*, COALESCE(p.age_restricted, 0) AS age_restricted,
                    COALESCE(p.name, ti.description, 'Item') AS name
             FROM transaction_items ti LEFT JOIN products p ON ti.product_id = p.id
-            WHERE ti.transaction_id = ? AND ti.product_id = ? AND ti.qty > 0 LIMIT 1
-          `).get(origId, req.product_id) as { variant_id: number | null; qty: number; unit_price: number; age_restricted: number; name: string; category: string | null } | undefined;
+            WHERE ti.transaction_id = ? AND ti.product_id = ? AND ti.qty > 0 AND ti.id = COALESCE(?, ti.id) LIMIT 1
+          `).get(origId, req.product_id, req.transaction_item_id ?? null) as { id: number; variant_id: number | null; qty: number; unit_price: number; age_restricted: number; name: string; category: string | null } | undefined;
           if (!line) throw new Error('An item is not on the original receipt');
           if (line.age_restricted) throw new Error(`${line.name} is tobacco/vapor — non-refundable`);
-          const remaining = Math.max(0, line.qty - (refundedOf[req.product_id] || 0));
+          const remaining = Math.max(0, line.qty - (refundedOf.get(line.id) ?? 0));
           const qty = Math.min(Math.max(1, parseInt(String(req.qty), 10) || 0), remaining);
           if (qty <= 0) throw new Error(`${line.name} is already fully refunded`);
           subtotal += line.unit_price * qty;
-          validated.push({ product_id: req.product_id, variant_id: line.variant_id, qty, unit_price: line.unit_price, description: line.name, category: line.category });
+          validated.push({ item_id: line.id, product_id: req.product_id, variant_id: line.variant_id, qty, unit_price: line.unit_price, description: line.name, category: line.category });
         }
         if (!validated.length) throw new Error('No refundable items selected');
         subtotal = round2(subtotal);
@@ -774,9 +782,9 @@ export function registerTransactionHandlers(): void {
         const itemIds: number[] = [];
         for (const v of validated) {
           const ir = db.prepare(`
-            INSERT INTO transaction_items (transaction_id, product_id, variant_id, qty, unit_price, line_total, description, category)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-          `).run(refundId, v.product_id, v.variant_id, -v.qty, v.unit_price, -(v.unit_price * v.qty), v.description, v.category);
+            INSERT INTO transaction_items (transaction_id, product_id, variant_id, qty, unit_price, line_total, description, category, original_item_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(refundId, v.product_id, v.variant_id, -v.qty, v.unit_price, -(v.unit_price * v.qty), v.description, v.category, v.item_id);
           itemIds.push(ir.lastInsertRowid as number);
           db.prepare('UPDATE products SET stock_qty = stock_qty + ?, updated_at = ? WHERE id = ?').run(v.qty, nowCT(), v.product_id);
           enqueueStockMovement(v.product_id, v.qty, 'return', db);

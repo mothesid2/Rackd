@@ -647,7 +647,18 @@ async function renderStorefront() {
   });
 }
 
-const TABS = { business: renderBusinessDetail, businesses: renderBusinesses, orders: renderOrders, storefront: renderStorefront, publish: renderPublish };
+// Every shared panel (packs, team, counts) talks to the server through this one call, as the selected business.
+const panelRpc = (tenant) => async (name, args) => {
+  const r = await window.owner.rpc(tenant, name, args);
+  if (!r.success) throw new Error(r.error || 'Failed');
+  return r.data;
+};
+function renderProducts() {
+  if (!currentTenant) { view.innerHTML = '<div class="card muted">No businesses yet — create one first.</div>'; return; }
+  RackdPackEditor.panel(view, { rpc: panelRpc(currentTenant), toast });
+}
+
+const TABS = { products: renderProducts, business: renderBusinessDetail, businesses: renderBusinesses, orders: renderOrders, storefront: renderStorefront, publish: renderPublish };
 function switchTab(tab) {
   currentTab = tab;
   if (storefrontHandle && tab !== 'storefront') { storefrontHandle.unmount(); storefrontHandle = null; }
