@@ -74,6 +74,9 @@ const SYNC_POLICY: Record<string, Policy> = {
   permission_override_log: { ops: ['insert'], cloudTable: 'permission_override_log_cloud', scoped: true, conflictTarget: 'uid' },
   
   time_clock: { ops: ['insert', 'update'], cloudTable: 'time_clock_cloud', scoped: true, conflictTarget: 'uid' },
+  time_breaks: { ops: ['update'], cloudTable: 'time_breaks', scoped: true, conflictTarget: 'tenant_id,uid' },
+  time_entry_edits: { ops: ['insert'], cloudTable: 'time_entry_edits', scoped: true, conflictTarget: 'tenant_id,uid' },
+  daily_sales: { ops: ['update'], cloudTable: 'daily_sales_summary', scoped: true, conflictTarget: 'tenant_id,location_id,register_id,business_date' },
   product_packs: { ops: ['insert', 'update'], cloudTable: 'product_packs', conflictTarget: 'tenant_id,uid' },
   product_qty_breaks: { ops: ['insert', 'update'], cloudTable: 'product_qty_breaks', conflictTarget: 'tenant_id,uid' },
 };
@@ -956,6 +959,9 @@ export function applyEmployee(row: Record<string, unknown>, db: Database.Databas
 }
 function applyEmployeePermission(row: Record<string, unknown>, db: Database.Database = getDb()): void {
   const uid = String(row.uid ?? ''); if (!uid) return;
+  // One answer per person and permission here, whichever register or portal wrote the row.
+  db.prepare('DELETE FROM employee_permissions WHERE employee_uid = ? AND permission_key = ? AND uid <> ?').run(String(row.employee_uid ?? ''), String(row.permission_key ?? ''), uid);
+  if (row.cleared) { db.prepare('DELETE FROM employee_permissions WHERE uid = ?').run(uid); return; }
   db.prepare(
     `INSERT INTO employee_permissions (uid, employee_uid, permission_key, is_granted, value, updated_at)
      VALUES (@uid, @emp, @key, @grant, @val, @upd)
@@ -986,25 +992,56 @@ export function applyTimeClock(row: Record<string, unknown>, db: Database.Databa
   
   
   db.prepare(
-    `INSERT INTO time_clock (uid, employee_uid, employee_name, clock_in, clock_out, register_id, updated_at)
-     VALUES (@uid, @emp, @name, @in, @out, @reg, @upd)
-     ON CONFLICT(uid) DO UPDATE SET clock_in=excluded.clock_in, clock_out=excluded.clock_out, employee_name=excluded.employee_name, updated_at=excluded.updated_at`
+    `INSERT INTO time_clock (uid, employee_uid, employee_name, clock_in, clock_out, register_id, updated_at, source, notes, flags, edited_at)
+     VALUES (@uid, @emp, @name, @in, @out, @reg, @upd, @source, @notes, @flags, @edited)
+     ON CONFLICT(uid) DO UPDATE SET clock_in=excluded.clock_in, clock_out=excluded.clock_out, employee_name=excluded.employee_name, updated_at=excluded.updated_at,
+       source=excluded.source, notes=excluded.notes, flags=excluded.flags, edited_at=COALESCE(excluded.edited_at, edited_at)`
   ).run({
     uid, emp: String(row.employee_uid ?? ''), name: (row.employee_name as string) ?? null,
     in: String(row.clock_in ?? ''), out: (row.clock_out as string) ?? null,
     reg: (row.register_id as string) ?? null, upd: String(row.updated_at ?? new Date().toISOString()),
+    source: (row.source as string) ?? null, notes: (row.notes as string) ?? null, flags: JSON.stringify(row.flags ?? []), edited: (row.edited_at as string) ?? null,
   });
 }
 registerPullSpec('time_clock', { cloudTable: 'time_clock_cloud', apply: applyTimeClock });
 
+export function applyTimeBreak(row: Record<string, unknown>, db: Database.Database = getDb()): void {
+  const uid = String(row.uid ?? '');
+  if (!uid || hasPendingRow(db, 'time_breaks', uid)) return;
+  if (row.deleted) { db.prepare('DELETE FROM time_breaks WHERE uid = ?').run(uid); return; }
+  db.prepare(
+    `INSERT INTO time_breaks (uid, entry_uid, start_at, end_at, updated_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(uid) DO UPDATE SET start_at=excluded.start_at, end_at=excluded.end_at, updated_at=excluded.updated_at`
+  ).run(uid, String(row.entry_uid ?? ''), String(row.start_at ?? ''), (row.end_at as string) ?? null, String(row.updated_at ?? new Date().toISOString()));
+}
+export function applyRolePermission(row: Record<string, unknown>, db: Database.Database = getDb()): void {
+  db.prepare('INSERT INTO role_permissions (role, permission_key, is_granted) VALUES (?, ?, ?) ON CONFLICT(role, permission_key) DO UPDATE SET is_granted=excluded.is_granted')
+    .run(String(row.role ?? ''), String(row.permission_key ?? ''), row.is_granted ? 1 : 0);
+}
+registerPullSpec('time_breaks', { cloudTable: 'time_breaks', apply: applyTimeBreak });
+registerPullSpec('role_permissions', { cloudTable: 'role_permissions', scope: 'tenant', apply: applyRolePermission });
+registerPullSpec('staff_settings', { cloudTable: 'staff_settings', scope: 'tenant', apply: (row, db) => writeSetting('staff_settings', JSON.stringify(row), db) });
 
-export function enqueueTimeClock(operation: SyncOp, uid: string, db: Database.Database = getDb()): boolean {
+export function enqueueTimeBreak(uid: string, db: Database.Database = getDb(), deleted = false): boolean {
+  if (!isSupabaseConfigured()) return false;
+  const r = db.prepare('SELECT uid, entry_uid, start_at, end_at FROM time_breaks WHERE uid = ?').get(uid) as Record<string, unknown> | undefined;
+  return !!r && enqueueSync('time_breaks', uid, 'update', { ...r, deleted }, db);
+}
+export function enqueueTimeEdit(uid: string, db: Database.Database = getDb()): boolean {
+  if (!isSupabaseConfigured()) return false;
+  const r = db.prepare('SELECT * FROM time_entry_edits WHERE uid = ?').get(uid) as Record<string, unknown> | undefined;
+  return !!r && enqueueSync('time_entry_edits', uid, 'insert', { ...r, old_value: JSON.parse((r.old_value as string) || 'null'), new_value: JSON.parse((r.new_value as string) || 'null') }, db);
+}
+
+
+export function enqueueTimeClock(operation: SyncOp, uid: string, db: Database.Database = getDb(), deleted = false): boolean {
   if (!isSupabaseConfigured()) return false;
   const r = db.prepare('SELECT * FROM time_clock WHERE uid = ?').get(uid) as Record<string, unknown> | undefined;
   if (!r) return false;
   return enqueueSync('time_clock', String(uid), operation, {
     uid: r.uid, employee_uid: r.employee_uid, employee_name: r.employee_name ?? null,
-    clock_in: r.clock_in, clock_out: r.clock_out ?? null,
+    clock_in: r.clock_in, clock_out: r.clock_out ?? null, source: r.source ?? 'pos',
+    ...(r.edited_at ? { edited_at: r.edited_at } : {}), ...(deleted ? { deleted: true } : {}),
   }, db);
 }
 
@@ -1493,6 +1530,11 @@ async function runCycle(): Promise<void> {
 
     const supabase = getSupabase();
     if (!supabase) return;
+
+    try {
+      const { publishDailySales } = require('../dailySales') as typeof import('../dailySales');
+      publishDailySales(db);
+    } catch (err) { console.warn('[sync] daily sales rows failed (non-fatal):', String(err)); }
 
     const rows = db
       .prepare(

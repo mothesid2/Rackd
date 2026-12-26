@@ -245,6 +245,15 @@ ipcMain.handle('portal:rpc', async (_e, name, args) => {
   } catch (e) { return { success: false, error: String(e.message || e) }; }
 });
 
+// The staff app's own service: the portal only uses it to store a tax document (it checks that the person is an owner).
+ipcMain.handle('portal:staffApp', async (_e, action, args) => {
+  try {
+    requireAuth();
+    if (action !== 'upload_doc') throw new Error('Not allowed');
+    return { success: true, data: await sb('/functions/v1/staff-app', { method: 'POST', body: { ...args, action } }) };
+  } catch (e) { return { success: false, error: String(e.message || e) }; }
+});
+
 ipcMain.handle('portal:inventory', async () => {
   try {
     requireAuth();
@@ -530,56 +539,33 @@ ipcMain.handle('portal:timesheet', async (_e, { start, end } = {}) => {
 });
 
 
-ipcMain.handle('portal:addTimeClock', async (_e, { employee_uid, employee_name, clock_in, clock_out } = {}) => {
+// Changes to time entries go through the server function that checks the permission, asks for a reason and keeps the old values.
+const entryEdit = (args) => sb('/rest/v1/rpc/ta_entry_edit', { method: 'POST', body: args });
+ipcMain.handle('portal:addTimeClock', async (_e, { employee_uid, clock_in, clock_out, reason } = {}) => {
   try {
     requireAuth();
     if (!employee_uid || !clock_in) throw new Error('Pick an employee and a clock-in time');
-    const inMs = new Date(clock_in).getTime();
-    if (Number.isNaN(inMs)) throw new Error('Invalid clock-in time');
-    if (clock_out) {
-      const outMs = new Date(clock_out).getTime();
-      if (Number.isNaN(outMs)) throw new Error('Invalid clock-out time');
-      if (outMs < inMs) throw new Error('Clock-out cannot be before clock-in');
-    }
-    await sb('/rest/v1/time_clock_cloud', {
-      method: 'POST',
-      body: {
-        uid: randomUUID(), tenant_id: session.tenant_id, location_id: currentLocationId || null,
-        register_id: 'manager', employee_uid, employee_name: employee_name || null,
-        clock_in: new Date(clock_in).toISOString(), clock_out: clock_out ? new Date(clock_out).toISOString() : null,
-      },
-    });
+    await entryEdit({ p_uid: null, p_reason: reason || '', p_employee: employee_uid, p_location: currentLocationId || null, p_clock_in: clock_in, p_clock_out: clock_out || null });
     return { success: true };
   } catch (e) { return { success: false, error: String(e.message || e) }; }
 });
 
 
-ipcMain.handle('portal:deleteTimeClock', async (_e, { uid } = {}) => {
+ipcMain.handle('portal:deleteTimeClock', async (_e, { uid, reason } = {}) => {
   try {
     requireAuth();
     if (!uid) throw new Error('missing uid');
-    await sb(`/rest/v1/time_clock_cloud?uid=eq.${encodeURIComponent(uid)}`, {
-      method: 'PATCH', body: { deleted: true },
-    });
+    await entryEdit({ p_uid: uid, p_reason: reason || '', p_delete: true });
     return { success: true };
   } catch (e) { return { success: false, error: String(e.message || e) }; }
 });
 
 
-ipcMain.handle('portal:adjustTimeClock', async (_e, { uid, clock_in, clock_out } = {}) => {
+ipcMain.handle('portal:adjustTimeClock', async (_e, { uid, clock_in, clock_out, reason } = {}) => {
   try {
     requireAuth();
     if (!uid || !clock_in) throw new Error('missing uid/clock_in');
-    const inMs = new Date(clock_in).getTime();
-    if (Number.isNaN(inMs)) throw new Error('Invalid clock-in time');
-    if (clock_out) {
-      const outMs = new Date(clock_out).getTime();
-      if (Number.isNaN(outMs)) throw new Error('Invalid clock-out time');
-      if (outMs < inMs) throw new Error('Clock-out cannot be before clock-in');
-    }
-    await sb(`/rest/v1/time_clock_cloud?uid=eq.${encodeURIComponent(uid)}`, {
-      method: 'PATCH', body: { clock_in: new Date(clock_in).toISOString(), clock_out: clock_out ? new Date(clock_out).toISOString() : null },
-    });
+    await entryEdit({ p_uid: uid, p_reason: reason || '', p_clock_in: clock_in, p_clock_out: clock_out || null });
     return { success: true };
   } catch (e) { return { success: false, error: String(e.message || e) }; }
 });

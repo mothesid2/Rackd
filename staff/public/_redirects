@@ -1,0 +1,25 @@
+# The app handles its own links. Real files win over these rules.
+/time /index.html 200
+/time/* /index.html 200
+/schedule /index.html 200
+/schedule/* /index.html 200
+/feed /index.html 200
+/feed/* /index.html 200
+/inventory /index.html 200
+/inventory/* /index.html 200
+/more /index.html 200
+/more/* /index.html 200
+/inbox /index.html 200
+/inbox/* /index.html 200
+/documents /index.html 200
+/documents/* /index.html 200
+/people /index.html 200
+/people/* /index.html 200
+/hours /index.html 200
+/hours/* /index.html 200
+/sales /index.html 200
+/sales/* /index.html 200
+/settings /index.html 200
+/settings/* /index.html 200
+/link /index.html 200
+/link/* /index.html 200

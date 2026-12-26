@@ -19,6 +19,10 @@ const PAGES = [
   ['merchandise/reorder.html', 'reorder', ''],
   ['merchandise/pack-reports.html', 'pack-reports', ''],
   ['merchandise/index.html', 'merchandise', ''],
+  ['timeclock/index.html', 'timeclock', "(document.getElementById('who').value = '00000000-0000-4000-8000-000000000002', loadHours())"],
+  ['timeclock/index.html', 'timeclock-edit', "(async () => { document.getElementById('who').value = '00000000-0000-4000-8000-000000000002'; await loadHours(); openEdit(0); })()"],
+  ['login/index.html', 'login', ''],
+  ['login/index.html', 'login-clock', "(async () => { setClockMode(true); await new Promise(r => setTimeout(r, 300)); selectPinUser(2, 'Sam Lee'); await openClock(2, '1234', 'in'); })()"],
   ['pos/index.html', 'pos', "(async () => { const a = await api.getProductByBarcode('DEMO-CIG-1-CT'); addToCart(a.product); const b = await api.getProductByBarcode('DEMO-LIQ-1'); addToCart(b.product); renderCart(); })()"],
 ];
 module.exports = { PAGES };
@@ -39,6 +43,12 @@ app.whenReady().then(async () => {
   put('license_last_check', new Date().toISOString());
   const id = Number(db.prepare("INSERT INTO users (uid, username, name, role, pin_hash, is_active) VALUES ('00000000-0000-4000-8000-000000000001','pat','Pat Doe','manager','x',1)").run().lastInsertRowid);
   auth.setCurrentSession({ userId: id, username: 'pat', name: 'Pat Doe', role: 'manager' });
+  db.prepare("INSERT INTO users (uid, username, name, role, pin_hash, is_active) VALUES ('00000000-0000-4000-8000-000000000002','sam','Sam Lee','cashier',?,1)").run(require('bcryptjs').hashSync('1234', 4));
+  for (const [h, len, back] of [[9, 8, 0], [33, 7, 1], [57, 6.5, 2]]) {
+    const a = Date.now() - h * 3600000 - 20 * 3600000, id2 = `t${back}`;
+    db.prepare("INSERT INTO time_clock (uid, employee_uid, employee_name, clock_in, clock_out, source, edited_at) VALUES (?, '00000000-0000-4000-8000-000000000002', 'Sam Lee', ?, ?, 'pos', ?)").run(id2, new Date(a).toISOString(), new Date(a + len * 3600000).toISOString(), back === 1 ? new Date().toISOString() : null);
+    db.prepare('INSERT INTO time_breaks (uid, entry_uid, start_at, end_at) VALUES (?, ?, ?, ?)').run('b' + id2, id2, new Date(a + 3 * 3600000).toISOString(), new Date(a + 3.5 * 3600000).toISOString());
+  }
   require('../seed-packs-demo').seed(db);
   if (fs.existsSync(path.join(__dirname, '..', 'seed-counts-demo.js'))) require('../seed-counts-demo').seed(db);
   fs.mkdirSync(out, { recursive: true });

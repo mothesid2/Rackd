@@ -84,7 +84,8 @@ create table if not exists public.inventory_cloud (
   id bigint generated always as identity, tenant_id uuid not null, location_id uuid, barcode text, name text, category text,
   price numeric(12,2), quantity integer not null default 0, updated_at timestamptz not null default now(), primary key (tenant_id, id));
 alter table public.inventory_cloud add column if not exists register_id text, add column if not exists vendor text, add column if not exists cost numeric(12,2),
-  add column if not exists cloud_id bigint, add column if not exists is_active boolean default true, add column if not exists reorder_point integer;
+  add column if not exists cloud_id bigint, add column if not exists is_active boolean default true, add column if not exists reorder_point integer, add column if not exists product_id bigint, add column if not exists sku text,
+  add column if not exists age_restricted boolean not null default false, add column if not exists adjustment_reason text, add column if not exists created_at timestamptz not null default now();
 create or replace function public.is_manager() returns boolean language sql stable as
 $$ select coalesce(auth.jwt() ->> 'kind', 'register') = 'manager' $$;
 create table if not exists public.stock_movements_cloud (

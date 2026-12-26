@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.build/
+ios/
+android/
+config.js
+test-results/
+playwright-report/

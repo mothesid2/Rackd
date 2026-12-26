@@ -10,6 +10,7 @@
   <script src="shared-ui-kit.js"></script>
   <script src="rackd-core.js"></script>
   <script src="pack-editor.js"></script>
+  <script src="team-panel.js"></script>
   <script src="vendor/storefront-admin.js"></script>
 </head>
 <body>
@@ -73,6 +74,10 @@
       <button class="navbtn" data-tab="staff">
         <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         Staff
+      </button>
+      <button class="navbtn" data-tab="team">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/><path d="m9 15 2 2 4-4"/></svg>
+        Team and schedule
       </button>
       <button class="navbtn" data-tab="timesheets">
         <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
@@ -204,6 +209,7 @@
   <div class="overlay" id="tsModal">
     <div class="modal" style="width:520px;max-height:85vh;overflow-y:auto">
       <h3 id="tsTitle">Adjust punches</h3>
+      <div class="fg"><label>Reason for the change</label><input id="tsReason" maxlength="300" placeholder="Kept with the change; the employee sees the entry was edited" /></div>
       <div id="tsRows"></div>
       <div class="row" style="justify-content:flex-end;margin-top:8px">
         <button class="btn" onclick="document.getElementById('tsModal').style.display='none'">Done</button>
@@ -221,6 +227,7 @@
         <div class="fg" style="flex:1"><label>Clock out</label><input type="datetime-local" id="tsAddOut" /></div>
       </div>
       <div style="font-size:10.5px;color:var(--faint);margin:-6px 0 13px">Leave clock out blank if still clocked in.</div>
+      <div class="fg"><label>Reason</label><input id="tsAddReason" maxlength="300" /></div>
       <div class="row" style="justify-content:flex-end;margin-top:8px">
         <button class="btn" onclick="document.getElementById('tsAddModal').style.display='none'">Cancel</button>
         <button class="btn btn-accent" id="tsAddSave">Add shift</button>

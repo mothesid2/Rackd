@@ -6,6 +6,7 @@ import { getCurrentSession } from './ipc/auth';
 import { nowCT } from './utils/time';
 import { getMachineId } from './supabase/tokenManager';
 import { enqueueOverrideLog } from './supabase/sync';
+import { TEAM_PERMISSIONS, resolvePermission } from '../shared/permissions';
 
 
 
@@ -13,7 +14,8 @@ export const PERMISSION_KEYS = [
   'apply_discount', 'process_refund', 'override_price', 'inventory_adjust',
   'view_reports', 'manage_rebates', 'open_drawer_no_sale', 'clock_others',
 ] as const;
-export type PermissionKey = (typeof PERMISSION_KEYS)[number];
+export type PermissionKey = (typeof PERMISSION_KEYS)[number] | 'edit_time_entries' | 'view_costs' | 'view_sales_audit' | 'run_inventory_count' | 'approve_count' | 'view_variance' | 'view_shrink';
+const TEAM_KEYS = new Set(TEAM_PERMISSIONS.map((p) => p.key));
 
 
 export const MENU_KEYS = [
@@ -45,6 +47,9 @@ export function getEmployee(db: Database.Database, userId: number): EmployeeRef 
 export function userHasPermission(db: Database.Database, userId: number, key: PermissionKey): { granted: boolean; value: number | null } {
   const u = db.prepare('SELECT uid, role FROM users WHERE id = ?').get(userId) as { uid: string; role: string } | undefined;
   if (!u) return { granted: false, value: null };
+  if (u.role === 'admin') return { granted: true, value: null };
+  // Team permissions follow the owner's matrix; the older register permissions stay as they were (managers hold them all).
+  if (TEAM_KEYS.has(key)) return { granted: teamPermission(db, u.uid, u.role, key), value: null };
   if (u.role === 'manager') return { granted: true, value: null };
   const p = db.prepare('SELECT is_granted, value FROM employee_permissions WHERE employee_uid = ? AND permission_key = ?')
     .get(u.uid, key) as { is_granted: number; value: number | null } | undefined;
@@ -52,9 +57,27 @@ export function userHasPermission(db: Database.Database, userId: number, key: Pe
 }
 
 
+function teamPermission(db: Database.Database, uid: string, role: string, key: string): boolean {
+  const own = db.prepare('SELECT is_granted FROM employee_permissions WHERE employee_uid = ? AND permission_key = ?').get(uid, key) as { is_granted: number } | undefined;
+  const r = role === 'manager' ? 'manager' : 'employee';
+  const byRole = db.prepare('SELECT is_granted FROM role_permissions WHERE role = ? AND permission_key = ?').get(r, key) as { is_granted: number } | undefined;
+  return resolvePermission(key, r, own && !!own.is_granted, byRole && !!byRole.is_granted);
+}
+/**
+ * Item costs on register screens. Managers receive invoices here, so they keep seeing costs until an owner switches
+ * "See item costs" off for them or for the manager role; the staff app shows costs only when it is switched on.
+ */
+export function costsHidden(db: Database.Database, userId: number): boolean {
+  const u = db.prepare('SELECT uid, role FROM users WHERE id = ?').get(userId) as { uid: string; role: string } | undefined;
+  if (!u || u.role !== 'manager') return false;
+  const own = db.prepare("SELECT is_granted FROM employee_permissions WHERE employee_uid = ? AND permission_key = 'view_costs'").get(u.uid) as { is_granted: number } | undefined;
+  const byRole = db.prepare("SELECT is_granted FROM role_permissions WHERE role = 'manager' AND permission_key = 'view_costs'").get() as { is_granted: number } | undefined;
+  return (own ?? byRole)?.is_granted === 0;
+}
+
 export function permissionsForUser(db: Database.Database, userId: number): Record<string, { granted: boolean; value: number | null }> {
   const out: Record<string, { granted: boolean; value: number | null }> = {};
-  for (const k of PERMISSION_KEYS) out[k] = userHasPermission(db, userId, k);
+  for (const k of [...PERMISSION_KEYS, ...TEAM_KEYS]) out[k] = userHasPermission(db, userId, k as PermissionKey);
   return out;
 }
 
@@ -159,13 +182,14 @@ export function verifyPinForUser(
 }
 
 
-function verifyManagerPin(db: Database.Database, pin: string): EmployeeRef | null {
+function verifyManagerPin(db: Database.Database, pin: string, key?: PermissionKey): EmployeeRef | null {
   if (pinLockState(db).locked) return null;
-  const rows = db.prepare("SELECT id, uid, name, username, role, pin_hash FROM users WHERE is_active = 1 AND role = 'manager' AND pin_hash IS NOT NULL AND pin_hash <> ''")
+  const rows = db.prepare("SELECT id, uid, name, username, role, pin_hash FROM users WHERE is_active = 1 AND role IN ('manager', 'admin') AND pin_hash IS NOT NULL AND pin_hash <> ''")
     .all() as { id: number; uid: string; name: string | null; username: string; role: string; pin_hash: string }[];
   for (const m of rows) {
     if (bcrypt.compareSync(String(pin || ''), m.pin_hash)) {
       resetPinFail(db);
+      if (key && !userHasPermission(db, m.id, key).granted) return null;       // a manager cannot lend what they do not hold
       return { id: m.id, uid: m.uid, name: m.name || m.username, username: m.username, role: m.role };
     }
   }
@@ -195,7 +219,7 @@ export function requirePermission(key: PermissionKey, ctx: PermCtx, db: Database
 
   if (!ctx.override) return { ok: false, needsOverride: true, error: 'Manager authorization required' };
 
-  const mgr = verifyManagerPin(db, ctx.override);
+  const mgr = verifyManagerPin(db, ctx.override, key);
   if (!mgr) {
     logEvent(db, { acting_employee_uid: actor?.uid, acting_employee_name: actor?.name, action_attempted: ctx.action, required_permission: key, was_approved: false, transaction_id: ctx.transactionId });
     return { ok: false, error: 'Invalid manager PIN' };

@@ -19,7 +19,8 @@
     "update": "git pull && npm start",
     "dev": "npm run build:main && electron . --dev",
     "test": "npm run build:main && electron scripts/run-tests.js && npm run test:parts",
-    "test:parts": "electron scripts/tests/part-a.js",
+    "test:shared": "node --test scripts/tests/shared.test.mjs scripts/tests/staff-app.test.mjs",
+    "test:parts": "npm run test:shared && electron scripts/tests/part-a.js && electron scripts/tests/part-b.js",
     "release:staging": "npm run build && node scripts/publish-update.js staging",
     "release": "npm run build && node scripts/publish-update.js production",
     "ship": "node scripts/ship.js",
@@ -29,7 +30,9 @@
     "release:mac": "npm run build:mac && node scripts/publish-update.js production",
     "release:mac:staging": "npm run build:mac && node scripts/publish-update.js staging",
     "postinstall": "electron-rebuild -f",
-    "test:sql": "node scripts/run-sql-tests.js"
+    "test:sql": "node scripts/run-sql-tests.js",
+    "check:staff-words": "node scripts/check-banned-words.js",
+    "contract": "node scripts/run-sql-tests.js --write-contract"
   },
   "build": {
     "appId": "com.rackd.pos",

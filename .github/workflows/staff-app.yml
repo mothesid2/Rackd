@@ -1,0 +1,121 @@
+# Rackd Staff: checks on every change, plus unsigned iPhone and Android builds started on a simulator and an emulator.
+# Signed builds for the stores run by hand (Run workflow, choose "release") and need the secrets listed in docs/staff-app.md.
+name: Staff app
+on:
+  push:
+    paths: ['staff/**', 'src/shared/**', 'supabase/**', 'scripts/**', '.github/workflows/staff-app.yml']
+  pull_request:
+    paths: ['staff/**', 'src/shared/**', 'supabase/**', 'scripts/**', '.github/workflows/staff-app.yml']
+  workflow_dispatch:
+    inputs:
+      release: { description: 'Build signed store versions and send them to TestFlight and the Play internal track', type: boolean, default: false }
+permissions: { contents: read }
+concurrency: { group: 'staff-${{ github.ref }}', cancel-in-progress: true }
+env: { BUILD_NUMBER: '${{ github.run_number }}', CAPACITOR_TELEMETRY: '0' }
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci --ignore-scripts
+      - run: npm ci
+        working-directory: staff
+      - run: npm run test:shared
+      - run: npm run test:sql            # row rules, permissions, and that the shared data contract is current
+      - run: npm run typecheck && npm test
+        working-directory: staff
+      - run: npx playwright install --with-deps chromium && npm run test:e2e
+        working-directory: staff
+        env: { PW_CHANNEL: '' }
+      - run: npm run build
+        working-directory: staff
+      - run: node scripts/check-banned-words.js
+  android:
+    needs: checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - run: npm ci
+        working-directory: packages/pwa
+      - run: npm ci && npm run build && npx cap add android && npm run native:setup
+        working-directory: staff
+      - run: node scripts/check-banned-words.js
+      - run: ./gradlew assembleDebug bundleRelease
+        working-directory: staff/android
+      - name: Target version and 16 KB memory pages
+        working-directory: staff/android/app/build/outputs/apk/debug
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          target=$("$tools/aapt2" dump badging app-debug.apk | sed -n "s/targetSdkVersion:'\([0-9]*\)'/\1/p")
+          echo "target $target"; test "$target" -ge 36
+          "$tools/zipalign" -c -P 16 -v 4 app-debug.apk | tail -1
+      - name: Start it on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with: { api-level: 34, arch: x86_64, script: bash staff/scripts/smoke-android.sh }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: android, path: "staff/android/app/build/outputs/**/*.a*\nsmoke-*.png" }
+  ios:
+    needs: checks
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Newest Xcode on this machine
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)" && xcodebuild -version
+      - run: npm ci
+        working-directory: packages/pwa
+      - run: npm ci && npm run build && npx cap add ios && npm run native:setup
+        working-directory: staff
+      - run: node scripts/check-banned-words.js
+      - run: xcodebuild -project App.xcodeproj -scheme App -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+        working-directory: staff/ios/App
+      - name: Start it on a simulator
+        run: bash staff/scripts/smoke-ios.sh staff/ios/App/build/Build/Products/Debug-iphonesimulator/App.app
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: ios, path: 'smoke-*.png' }
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.release
+    needs: [android, ios]
+    runs-on: macos-latest
+    environment: stores
+    env:
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_CONTENT: ${{ secrets.ASC_KEY_CONTENT }}
+      MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+      MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - uses: ruby/setup-ruby@v1
+        with: { ruby-version: '3.3', bundler-cache: true, working-directory: staff }
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)"
+      - run: npm ci
+        working-directory: packages/pwa
+      - name: Keys and settings
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          echo '${{ secrets.PLAY_JSON }}' > "$RUNNER_TEMP/play.json"
+          echo '${{ secrets.STAFF_CONFIG_JS }}' > staff/config.js
+          echo "ANDROID_KEYSTORE=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"; echo "PLAY_JSON=$RUNNER_TEMP/play.json" >> "$GITHUB_ENV"
+      - run: npm ci && npm run build && npx cap add ios && npx cap add android
+        working-directory: staff
+      - run: echo '${{ secrets.GOOGLE_SERVICES_JSON }}' > staff/android/app/google-services.json
+      - run: bundle exec fastlane ios_beta && bundle exec fastlane android_internal
+        working-directory: staff

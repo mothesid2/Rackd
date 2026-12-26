@@ -3,6 +3,8 @@ import { DateTime } from 'luxon';
 import { getDb } from '../db/schema';
 import { getCurrentSession } from './auth';
 import { nowCT, todayCT, getBusinessTZ, businessDayStart, businessDayBounds, scheduledBusinessDayStart } from '../utils/time';
+import { recordVoid } from '../dailySales';
+import type { VoidedSale } from '../dailySales';
 import { localCashierName, enqueueLocalRow, enqueueInventorySnapshot, enqueueStockMovement, enqueueCustomer, enqueueSync, getLocationId, getTenantId, getRegisterId } from '../supabase/sync';
 import { getSupabase, isSupabaseConfigured } from '../supabase/client';
 import { assertWritable } from '../supabase/licenseCheck';
@@ -110,7 +112,7 @@ function assertRefundable(db: ReturnType<typeof getDb>, item: SaleLine): void {
   if (-item.qty > line.qty - (refundedByLine(db, line.transaction_id).get(item.original_item_id as number) ?? 0)) throw new Error('More units returned than are left on the original receipt');
 }
 
-export function deleteTransactionReversed(db: ReturnType<typeof getDb>, id: number): { success: boolean; error?: string } {
+export function deleteTransactionReversed(db: ReturnType<typeof getDb>, id: number, voidedBy: number | null = null): { success: boolean; error?: string } {
   try {
     db.transaction(() => {
       const txn = db.prepare('SELECT * FROM transactions WHERE id = ?').get(id) as {
@@ -202,6 +204,7 @@ export function deleteTransactionReversed(db: ReturnType<typeof getDb>, id: numb
 
       db.prepare('DELETE FROM transaction_items WHERE transaction_id = ?').run(id);
       db.prepare('DELETE FROM transactions WHERE id = ?').run(id);
+      recordVoid(db, txn as unknown as VoidedSale, voidedBy);
     })();
 
     return { success: true };
@@ -623,7 +626,7 @@ export function registerTransactionHandlers(): void {
       if (session?.role !== 'manager') {
         return { success: false, error: 'Manager access required' };
       }
-      return deleteTransactionReversed(db, id);
+      return deleteTransactionReversed(db, id, session.userId);
     } catch (err) {
       return { success: false, error: String(err) };
     }

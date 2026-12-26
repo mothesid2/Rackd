@@ -658,7 +658,19 @@ function renderProducts() {
   RackdPackEditor.panel(view, { rpc: panelRpc(currentTenant), toast });
 }
 
-const TABS = { products: renderProducts, business: renderBusinessDetail, businesses: renderBusinesses, orders: renderOrders, storefront: renderStorefront, publish: renderPublish };
+let teamHandle = null;
+function renderTeam() {
+  if (teamHandle) { teamHandle.unmount(); teamHandle = null; }
+  if (!currentTenant) { view.innerHTML = '<div class="card muted">No businesses yet — create one first.</div>'; return; }
+  const tenant = currentTenant;
+  view.innerHTML = '<div></div>';
+  teamHandle = RackdTeamPanel.mount(view.firstChild, {
+    rpc: panelRpc(tenant), toast, staffPlace: 'Business details',
+    staffApp: async (action, args) => { const r = await window.owner.staffApp(tenant, action, args); if (!r.success) throw new Error(r.error || 'Failed'); return r.data; },
+  });
+}
+
+const TABS = { team: renderTeam, products: renderProducts, business: renderBusinessDetail, businesses: renderBusinesses, orders: renderOrders, storefront: renderStorefront, publish: renderPublish };
 function switchTab(tab) {
   currentTab = tab;
   if (storefrontHandle && tab !== 'storefront') { storefrontHandle.unmount(); storefrontHandle = null; }

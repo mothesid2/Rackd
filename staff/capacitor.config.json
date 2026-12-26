@@ -1,0 +1,12 @@
+{
+  "appId": "net.r4ckd.staff",
+  "appName": "Rackd Staff",
+  "webDir": "dist",
+  "loggingBehavior": "debug",
+  "ios": { "contentInset": "never", "backgroundColor": "#f3f4f2" },
+  "android": { "allowMixedContent": false, "backgroundColor": "#f3f4f2" },
+  "plugins": {
+    "PushNotifications": { "presentationOptions": ["banner", "list", "sound"] },
+    "CapacitorSQLite": { "iosDatabaseLocation": "Library/CapacitorDatabase", "iosIsEncryption": false, "androidIsEncryption": false }
+  }
+}

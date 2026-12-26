@@ -155,10 +155,21 @@
           <div id="pinDots" style="text-align:center;font-size:26px;letter-spacing:6px;height:34px;color:var(--ink-2);margin-bottom:8px">– – – –</div>
           <div id="pinKeypad" style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;max-width:280px;margin:0 auto"></div>
         </div>
+        <button type="button" class="name-btn" id="clockMode" style="width:100%;margin-top:14px">Clock in or out</button>
         <div style="text-align:center;margin-top:14px"><a href="#" id="usePassword" style="font-size:13px;color:var(--muted);text-decoration:none">Use username &amp; password</a></div>
       </div>
 
       
+      <div id="clockPane" style="display:none;text-align:center">
+        <div id="clockName" style="font-size:18px;font-weight:700"></div>
+        <div id="clockState" style="font-size:14px;color:var(--muted);margin:6px 0 18px"></div>
+        <div style="display:grid;gap:10px">
+          <button class="btn-login" id="clockMain"></button>
+          <button class="name-btn" id="clockBreak"></button>
+          <button class="name-btn" id="clockDone">Done</button>
+        </div>
+      </div>
+
       <div id="pwPane" style="display:none">
         <div class="form-group">
           <label>Username</label>
@@ -340,6 +351,7 @@
         err.textContent = 'Select your name first.'; err.style.display = 'block';
         pin = ''; renderPinDots(); return;
       }
+      if (clockMode) { const used = pin; pin = ''; renderPinDots(); return openClock(userId, used); }
       const res = await window.api.pinLogin(userId, pin);
       if (res.success) {
         pin = '';
@@ -357,6 +369,32 @@
     
     
     
+    // Clocking in or out from here never opens a register session.
+    let clockMode = false, clockWho = null;
+    function setClockMode(on) {
+      clockMode = on; clockWho = null;
+      document.getElementById('loginHeading').textContent = on ? 'Clock In or Out' : 'Sign In';
+      document.getElementById('clockMode').textContent = on ? 'Back to sign in' : 'Clock in or out';
+      document.getElementById('clockPane').style.display = 'none'; document.getElementById('errorMsg').style.display = 'none';
+      pinPane.style.display = 'block'; loadPinUsers();
+    }
+    async function openClock(userId, code, action) {
+      const r = await window.api.timeclockQuick(userId, code, action);
+      if (!r.success) { if (clockWho) { const e = document.getElementById('errorMsg'); e.textContent = r.error; e.style.display = 'block'; } else flashPinError(r.error); return; }
+      clockWho = { userId, code };
+      pinPane.style.display = 'none'; document.getElementById('clockPane').style.display = 'block';
+      const t = r.since ? new Date(r.since).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+      document.getElementById('clockName').textContent = r.employee;
+      document.getElementById('clockState').textContent = r.action === 'out' ? 'You are clocked out. Have a good one.' : !r.clocked_in ? 'You are clocked out' : r.on_break ? 'You are on break' : `Clocked in since ${t}`;
+      document.getElementById('clockMain').textContent = r.clocked_in ? 'Clock out' : 'Clock in'; document.getElementById('clockMain').dataset.action = r.clocked_in ? 'out' : 'in';
+      document.getElementById('clockBreak').style.display = r.clocked_in ? '' : 'none'; document.getElementById('clockBreak').textContent = r.on_break ? 'End break' : 'Start break';
+      clearTimeout(openClock.timer); openClock.timer = setTimeout(() => { if (clockWho) setClockMode(false); }, r.action ? 4000 : 20000);
+    }
+    document.getElementById('clockMode').addEventListener('click', () => setClockMode(!clockMode));
+    document.getElementById('clockMain').addEventListener('click', (e) => openClock(clockWho.userId, clockWho.code, e.target.dataset.action));
+    document.getElementById('clockBreak').addEventListener('click', () => openClock(clockWho.userId, clockWho.code, 'break'));
+    document.getElementById('clockDone').addEventListener('click', () => setClockMode(false));
+
     function openForcedChange(needsPassword) {
       document.getElementById('cpPwFields').style.display = needsPassword ? 'block' : 'none';
       document.getElementById('cpPinFields').style.display = 'block';

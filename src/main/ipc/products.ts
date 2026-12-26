@@ -5,7 +5,7 @@ import { nowCT, getBusinessTZ } from '../utils/time';
 import { getCurrentSession } from './auth';
 import { assertWritable } from '../supabase/licenseCheck';
 import { enqueueInventorySnapshot, enqueueStockMovement } from '../supabase/sync';
-import { requirePermission } from '../permissions';
+import { requirePermission, costsHidden } from '../permissions';
 import { barcodeOwner, findByBarcode, listPacks, moveToBarcode, withPacks } from '../packs';
 import { packsToOrder } from '../../shared/packs';
 
@@ -49,6 +49,19 @@ export function insertProduct(db: ReturnType<typeof getDb>, product: NewProductI
   return newId;
 }
 
+/** Costs leave this process only for people who may see them; saving an item without them keeps the cost on file. */
+const COST_FIELDS = ['cost', 'pack_cost', 'default_pack_cost', 'order_cost'];
+function hideCosts(): boolean {
+  const s = getCurrentSession();
+  return !!s && costsHidden(getDb(), s.userId);
+}
+function forViewer<T>(value: T): T {
+  if (!hideCosts()) return value;
+  const strip = (v: unknown): unknown => Array.isArray(v) ? v.map(strip)
+    : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, COST_FIELDS.includes(k) ? null : strip(x)])) : v;
+  return strip(value) as T;
+}
+
 export function registerProductHandlers(): void {
   ipcMain.handle('products:getAll', async (_event, filters?: { category?: string; lowStock?: boolean }) => {
     try {
@@ -65,7 +78,7 @@ export function registerProductHandlers(): void {
       }
       sql += ' ORDER BY name';
       const rows = db.prepare(sql).all(...params);
-      return { success: true, products: withPacks(db, rows as Record<string, unknown>[]) };
+      return { success: true, products: forViewer(withPacks(db, rows as Record<string, unknown>[])) };
     } catch (err) {
       return { success: false, error: String(err) };
     }
@@ -74,7 +87,7 @@ export function registerProductHandlers(): void {
   ipcMain.handle('products:getByBarcode', async (_event, barcode: string) => {
     try {
       const db = getDb();
-      return { success: true, product: findByBarcode(db, barcode) };
+      return { success: true, product: forViewer(findByBarcode(db, barcode)) };
     } catch (err) {
       return { success: false, error: String(err) };
     }
@@ -84,7 +97,7 @@ export function registerProductHandlers(): void {
     try {
       const db = getDb();
       const variants = db.prepare('SELECT * FROM product_variants WHERE product_id = ? ORDER BY label').all(productId);
-      return { success: true, variants };
+      return { success: true, variants: forViewer(variants) };
     } catch (err) {
       return { success: false, error: String(err) };
     }
@@ -121,7 +134,7 @@ export function registerProductHandlers(): void {
       const w = assertWritable('inventory_edit'); if (!w.ok) return { success: false, error: w.error };
       if (getCurrentSession()?.role !== 'manager') return { success: false, error: 'Manager access required' };
       const db = getDb();
-      const allowed = ['sku', 'label', 'barcode', 'price', 'cost', 'stock_qty', 'is_active'];
+      const allowed = ['sku', 'label', 'barcode', 'price', 'cost', 'stock_qty', 'is_active'].filter((c) => c !== 'cost' || !hideCosts());
       const fields = Object.keys(data).filter((k) => allowed.includes(k));
       if (fields.length === 0) return { success: false, error: 'No valid fields' };
       const sets = fields.map((f) => `${f} = ?`).join(', ');
@@ -153,7 +166,7 @@ export function registerProductHandlers(): void {
           'SELECT * FROM products WHERE name LIKE ? OR barcode LIKE ? OR category LIKE ? ORDER BY name LIMIT 30'
         )
         .all(like, like, like);
-      return { success: true, products: withPacks(db, products as Record<string, unknown>[]) };
+      return { success: true, products: forViewer(withPacks(db, products as Record<string, unknown>[])) };
     } catch (err) {
       return { success: false, error: String(err) };
     }
@@ -195,7 +208,7 @@ export function registerProductHandlers(): void {
       const w = assertWritable('inventory_edit'); if (!w.ok) return { success: false, error: w.error };
       if (getCurrentSession()?.role !== 'manager') return { success: false, error: 'Manager access required' };
       const db = getDb();
-      const allowed = ['barcode', 'name', 'category', 'vendor', 'price', 'cost', 'stock_qty', 'low_stock_threshold', 'age_restricted', 'low_stock_alert', 'is_taxable', 'pricing_group_uid'];
+      const allowed = ['barcode', 'name', 'category', 'vendor', 'price', 'cost', 'stock_qty', 'low_stock_threshold', 'age_restricted', 'low_stock_alert', 'is_taxable', 'pricing_group_uid'].filter((c) => c !== 'cost' || !hideCosts());
       const fields = Object.keys(data).filter((k) => allowed.includes(k));
       if (fields.length === 0) return { success: false, error: 'No valid fields' };
 

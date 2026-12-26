@@ -1,0 +1,21 @@
+# Signed store builds. Nothing here submits for review: ios_beta sends to TestFlight, android_internal to the internal test track.
+#   bundle exec fastlane ios_beta        needs APPLE_TEAM_ID, ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_CONTENT (base64), MATCH_GIT_URL, MATCH_PASSWORD
+#   bundle exec fastlane android_internal needs ANDROID_KEYSTORE, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD, PLAY_JSON
+ID = "net.r4ckd.staff"
+def project; Dir.chdir("..") { sh "npm run build && npx cap sync && npm run native:setup" }; end
+
+lane :ios_beta do
+  project
+  setup_ci if ENV["CI"]
+  key = app_store_connect_api_key(key_id: ENV.fetch("ASC_KEY_ID"), issuer_id: ENV.fetch("ASC_ISSUER_ID"), key_content: ENV.fetch("ASC_KEY_CONTENT"), is_key_content_base64: true)
+  match(type: "appstore", app_identifier: ID, api_key: key, readonly: true)
+  build_app(project: "ios/App/App.xcodeproj", scheme: "App", export_method: "app-store",
+            xcargs: "CODE_SIGN_STYLE=Manual PROVISIONING_PROFILE_SPECIFIER='match AppStore #{ID}'")
+  upload_to_testflight(api_key: key, skip_waiting_for_build_processing: true)
+end
+
+lane :android_internal do
+  project
+  gradle(project_dir: "android", task: "bundle", build_type: "Release")
+  upload_to_play_store(package_name: ID, track: "internal", release_status: "draft", aab: "android/app/build/outputs/bundle/release/app-release.aab", json_key: ENV.fetch("PLAY_JSON"), skip_upload_metadata: true, skip_upload_images: true, skip_upload_screenshots: true)
+end

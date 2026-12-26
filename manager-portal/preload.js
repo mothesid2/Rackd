@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('portal', {
   locations: () => ipcRenderer.invoke('portal:locations'),
   rebates: (range) => ipcRenderer.invoke('portal:rebates', range),
   rpc: (name, args) => ipcRenderer.invoke('portal:rpc', name, args),
+  staffApp: (action, args) => ipcRenderer.invoke('portal:staffApp', action, args),
   inventory: () => ipcRenderer.invoke('portal:inventory'),
   adjustStock: (args) => ipcRenderer.invoke('portal:adjustStock', args),
   customers: () => ipcRenderer.invoke('portal:customers'),

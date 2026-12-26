@@ -1,0 +1,42 @@
+{
+  "name": "@rackd/staff",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Rackd Staff: inventory, timekeeping, scheduling and team communication for retail businesses.",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node build.mjs",
+    "dev": "node build.mjs --dev && node dev/server.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:e2e": "node build.mjs --dev && playwright test",
+    "native:setup": "node scripts/native-setup.mjs"
+  },
+  "dependencies": {
+    "@aparajita/capacitor-biometric-auth": "^11.0.0",
+    "@aparajita/capacitor-secure-storage": "^9.0.0",
+    "@capacitor-community/sqlite": "^9.0.0",
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/app": "^9.0.3",
+    "@capacitor/barcode-scanner": "^4.1.0",
+    "@capacitor/camera": "^9.0.2",
+    "@capacitor/core": "^9.2.1",
+    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/geolocation": "^9.0.1",
+    "@capacitor/ios": "^9.2.1",
+    "@capacitor/local-notifications": "^9.0.1",
+    "@capacitor/push-notifications": "^9.0.3",
+    "@capacitor/share": "^9.0.3",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.1",
+    "@playwright/test": "^1.66.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.1.2"
+  }
+}

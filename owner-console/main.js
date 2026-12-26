@@ -128,12 +128,20 @@ const PANEL_RPC = /^(pack_product_list|product_packs_json|save_product_packs|pro
 const ownerTokens = new Map(); // tenant id -> { token, expires_at }, memory only
 ipcMain.handle('owner:rpc', async (_e, tenantId, name, args) => wrap(async () => {
   if (!PANEL_RPC.test(String(name))) throw new Error('Not allowed');
+  return { data: await sb(`/rest/v1/rpc/${name}`, { method: 'POST', headers: { Authorization: `Bearer ${await ownerToken(tenantId)}` }, body: args || {} }) };
+}));
+async function ownerToken(tenantId) {
   let t = ownerTokens.get(tenantId);
   if (!t || Date.parse(t.expires_at) - Date.now() < 120000) {
     t = await callAdmin('mintOwnerToken', { tenant_id: tenantId });
     ownerTokens.set(tenantId, t);
   }
-  return { data: await sb(`/rest/v1/rpc/${name}`, { method: 'POST', headers: { Authorization: `Bearer ${t.token}` }, body: args || {} }) };
+  return t.token;
+}
+// The staff app's own service: only used here to store a tax document.
+ipcMain.handle('owner:staffApp', async (_e, tenantId, action, args) => wrap(async () => {
+  if (action !== 'upload_doc') throw new Error('Not allowed');
+  return { data: await sb('/functions/v1/staff-app', { method: 'POST', headers: { Authorization: `Bearer ${await ownerToken(tenantId)}` }, body: { ...args, action } }) };
 }));
 ipcMain.handle('owner:locations', async (_e, tenantId) => wrap(() => callAdmin('locations', { tenant_id: tenantId })));
 ipcMain.handle('owner:addLocation', async (_e, tenantId, name, address, zip) => wrap(() => callAdmin('addLocation', { tenant_id: tenantId, name, address, zip })));

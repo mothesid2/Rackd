@@ -30,6 +30,7 @@ contextBridge.exposeInMainWorld('owner', {
   storefrontSession: (tenantId) => ipcRenderer.invoke('owner:storefrontSession', tenantId),
 
   rpc: (tenantId, name, args) => ipcRenderer.invoke('owner:rpc', tenantId, name, args),
+  staffApp: (tenantId, action, args) => ipcRenderer.invoke('owner:staffApp', tenantId, action, args),
 
   staff: (tenantId) => ipcRenderer.invoke('owner:staff', tenantId),
   setStaffPermission: (payload) => ipcRenderer.invoke('owner:setStaffPermission', payload),

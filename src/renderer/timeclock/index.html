@@ -16,6 +16,16 @@
     .pill { display: inline-block; border-radius: 20px; padding: 2px 10px; font-size: 11px; font-weight: 700; }
     .pill.in { background: var(--good-dim); color: var(--good); } .pill.out { background: var(--line-soft); color: var(--muted); }
     .rowbtn { background: var(--ink); color: var(--panel); border: none; border-radius: 8px; padding: 7px 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
+    .me-actions { display: flex; gap: 12px; justify-content: center; }
+    .big-break { background: rgba(255,255,255,.14); color: var(--panel); }
+    .pill.break { background: #fdf0d5; color: #8a5a00; } .pill.warn { background: #fbe3e3; color: #a02020; }
+    .row-actions { display: flex; gap: 8px; } .rowbtn.quiet { background: var(--line-soft); color: var(--ink); }
+    .hours-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 14px; }
+    .hours-head select, .edit-grid input, .edit-grid select, #edReason { border: 1.5px solid var(--line); border-radius: 8px; padding: 9px 10px; font-size: 14px; background: var(--panel); color: var(--ink); }
+    table.hours { width: 100%; border-collapse: collapse; font-size: 14px; } table.hours td, table.hours th { padding: 9px 14px; text-align: left; border-top: 1px solid var(--panel-2); vertical-align: top; }
+    table.hours th { font-size: 12px; color: var(--muted); } table.hours td:nth-child(2), table.hours td:nth-child(3) { white-space: nowrap; }
+    table.hours td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .edit-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 14px 0; text-align: left; } .edit-grid label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; } .edit-grid input, .edit-grid select, #edReason { width: 100%; box-sizing: border-box; }
   </style>
 </head>
 <body>
@@ -30,22 +40,55 @@
 
     <div class="me-card" id="meCard">
       <div class="status" id="meStatus">Loading…</div>
-      <button class="big-btn big-in" id="meBtn" onclick="punchSelf()">Clock In</button>
+      <div class="me-actions">
+        <button class="big-btn big-in" id="meBtn" onclick="self('timeclockPunch')">Clock In</button>
+        <button class="big-btn big-break" id="breakBtn" onclick="self('timeclockBreak')" style="display:none">Start Break</button>
+      </div>
     </div>
 
-    <div class="card" id="othersCard" style="display:none">
+    <div class="card" id="othersCard" style="display:none;margin-bottom:20px">
       <div class="card-title">Team</div>
       <div id="empList"></div>
     </div>
+
+    <div class="card">
+      <div class="hours-head">
+        <div class="card-title" style="margin:0">Hours</div>
+        <div class="row-actions">
+          <select id="who" style="display:none" onchange="loadHours()"></select>
+          <button class="rowbtn quiet" onclick="moveWeek(-7)">Earlier</button>
+          <button class="rowbtn quiet" onclick="moveWeek(7)" id="laterBtn">Later</button>
+          <button class="rowbtn" id="addBtn" style="display:none" onclick="openEdit(null)">Add entry</button>
+        </div>
+      </div>
+      <div style="padding:0 14px 10px;font-size:13px;color:var(--muted)" id="range"></div>
+      <table class="hours"><thead><tr><th>Day</th><th>In</th><th>Out</th><th>Breaks</th><th style="text-align:right">Worked</th><th></th></tr></thead><tbody id="hours"></tbody></table>
+    </div>
   </div>
 
-  
   <div class="modal-overlay" id="ovModal" style="display:none">
     <div class="modal" style="max-width:340px;text-align:center">
-      <div class="modal-title">Manager Authorization</div>
-      <p style="font-size:13px;color:var(--muted);margin:8px 0 12px">A manager PIN is required to clock another employee.</p>
-      <input type="password" id="ovPin" inputmode="numeric" placeholder="Manager PIN" style="text-align:center;font-size:18px;letter-spacing:4px" />
-      <div class="modal-actions"><button class="btn btn-gray" onclick="ovResolve(null)">Cancel</button><button class="btn btn-navy" onclick="ovSubmit()">Authorize</button></div>
+      <div class="modal-title" id="ovTitle">Manager Authorization</div>
+      <p style="font-size:13px;color:var(--muted);margin:8px 0 12px" id="ovText"></p>
+      <input type="password" id="ovPin" inputmode="numeric" placeholder="PIN" style="text-align:center;font-size:18px;letter-spacing:4px" />
+      <div class="modal-actions"><button class="btn btn-gray" onclick="ovResolve(null)">Cancel</button><button class="btn btn-navy" onclick="ovSubmit()">Continue</button></div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="editModal" style="display:none">
+    <div class="modal" style="max-width:480px">
+      <div class="modal-title" id="edTitle">Change entry</div>
+      <div class="edit-grid">
+        <div style="grid-column:1/-1" id="edWhoRow"><label for="edWho">Employee</label><select id="edWho"></select></div>
+        <div><label for="edInDate">Clock in date</label><input type="date" id="edInDate" /></div><div><label for="edInTime">Clock in time</label><input type="time" id="edInTime" /></div>
+        <div><label for="edOutDate">Clock out date</label><input type="date" id="edOutDate" /></div><div><label for="edOutTime">Clock out time</label><input type="time" id="edOutTime" /></div>
+        <div><label for="edBreakStart">Break start (optional)</label><input type="time" id="edBreakStart" /></div><div><label for="edBreakEnd">Break end</label><input type="time" id="edBreakEnd" /></div>
+      </div>
+      <div id="edBreakNote" style="font-size:13px;color:var(--muted);margin-bottom:10px"></div>
+      <label for="edReason" style="font-size:12px;color:var(--muted)">Reason (the employee sees that this entry was edited)</label>
+      <input type="text" id="edReason" maxlength="200" placeholder="Forgot to clock out" />
+      <div class="error-msg" id="edError" style="display:none;margin-top:10px"></div>
+      <div class="modal-actions"><button class="btn btn-gray" id="edDelete" onclick="saveEdit(true)" style="margin-right:auto">Remove entry</button><button class="btn btn-gray" onclick="closeModal('editModal')">Cancel</button><button class="btn btn-navy" onclick="saveEdit(false)">Save</button></div>
     </div>
   </div>
 
@@ -53,64 +96,123 @@
 
   <script src="../shared.js"></script>
   <script src="../shared-ui-kit.js"></script>
+  <script src="../rackd-core.js"></script>
+  <script src="../lib/syncUi.js"></script>
   <script>
-    let meUid = null;
-
+    const C = window.RackdCore;
+    let st = null, weekStart = null, entries = [], editing = null;
     document.addEventListener('DOMContentLoaded', load);
+
+    const time = (v) => v ? new Date(v).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZone: st.timezone }) : '';
+    const day = (date) => new Date(date + 'T12:00:00Z').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
+    const instant = (date, t) => new Date(C.zonedToUtc(date, t, st.timezone)).toISOString();
 
     async function load() {
       const r = await window.api.timeclockStatus();
-      if (!r.success) { document.getElementById('meStatus').textContent = r.error || 'Failed'; return; }
-      meUid = r.meUid;
-      const me = r.employees.find(e => e.uid === meUid);
-      const meBtn = document.getElementById('meBtn');
-      if (me && me.clocked_in) {
-        document.getElementById('meStatus').textContent = `Clocked in since ${fmtTime(me.since)}`;
-        meBtn.textContent = 'Clock Out'; meBtn.className = 'big-btn big-out';
-      } else {
-        document.getElementById('meStatus').textContent = 'You are clocked out';
-        meBtn.textContent = 'Clock In'; meBtn.className = 'big-btn big-in';
-      }
-
+      if (!r.success) { document.getElementById('meStatus').textContent = r.error || 'Could not load'; return; }
+      st = r;
+      const me = r.employees.find((e) => e.uid === r.meUid), btn = document.getElementById('meBtn'), brk = document.getElementById('breakBtn');
+      const on = !!(me && me.clocked_in);
+      document.getElementById('meStatus').textContent = !on ? 'You are clocked out' : me.break_since ? `On break since ${time(me.break_since)}` : `Clocked in since ${time(me.since)}`;
+      btn.textContent = on ? 'Clock Out' : 'Clock In'; btn.className = 'big-btn ' + (on ? 'big-out' : 'big-in');
+      brk.style.display = on ? '' : 'none'; brk.textContent = me && me.break_since ? 'End Break' : 'Start Break';
       if (r.canClockOthers) {
         document.getElementById('othersCard').style.display = 'block';
-        document.getElementById('empList').innerHTML = r.employees.map(e => `
+        document.getElementById('empList').innerHTML = r.employees.map((e) => `
           <div class="emp-row">
             <div><div style="font-weight:600">${esc(e.name)}</div>
-              <div>${e.clocked_in ? `<span class="pill in">In since ${fmtTime(e.since)}</span>` : '<span class="pill out">Out</span>'}</div></div>
-            ${e.uid === meUid ? '' : `<button class="rowbtn" onclick="punchOther('${esc(e.uid)}')">${e.clocked_in ? 'Clock out' : 'Clock in'}</button>`}
+              ${!e.clocked_in ? '<span class="pill out">Out</span>' : e.break_since ? `<span class="pill break">Break since ${time(e.break_since)}</span>` : `<span class="pill in">In since ${time(e.since)}</span>`}
+              ${e.forgotten ? '<span class="pill warn">Clock-out missing?</span>' : ''}</div>
+            ${e.uid === r.meUid ? '' : `<div class="row-actions">${e.clocked_in ? `<button class="rowbtn quiet" onclick="other('timeclockBreak','${esc(e.uid)}')">${e.break_since ? 'End break' : 'Break'}</button>` : ''}
+              <button class="rowbtn" onclick="other('timeclockPunch','${esc(e.uid)}')">${e.clocked_in ? 'Clock out' : 'Clock in'}</button></div>`}
           </div>`).join('');
       }
+      if (r.canEdit) {
+        const who = document.getElementById('who'), keep = who.value;
+        who.innerHTML = r.employees.map((e) => `<option value="${esc(e.uid)}">${esc(e.name)}</option>`).join('');
+        who.value = keep || r.meUid || ''; who.style.display = ''; document.getElementById('addBtn').style.display = '';
+      }
+      if (!weekStart) weekStart = C.workWeekStart(C.localDate(Date.now(), r.timezone), 'monthly', '2026-01-05');
+      loadHours();
+    }
+    function moveWeek(n) { weekStart = C.addDays(weekStart, n); loadHours(); }
+    async function loadHours() {
+      const end = C.addDays(weekStart, 7), who = st.canEdit ? document.getElementById('who').value : undefined;
+      const r = await window.api.timeclockEntries(instant(weekStart, '00:00'), instant(end, '00:00'), who);
+      if (!r.success) { showToast(r.error, 'error'); return; }
+      entries = r.entries;
+      const sum = C.summarize(entries, { start: weekStart, end }, { tz: st.timezone, overtime: 'none', type: 'monthly', anchor: '2026-01-05' });
+      document.getElementById('range').textContent = `${day(weekStart)} to ${day(C.addDays(end, -1))}. Total ${C.formatHours(sum.ms)}`;
+      document.getElementById('laterBtn').disabled = Date.parse(instant(end, '00:00')) > Date.now();
+      document.getElementById('hours').innerHTML = entries.slice().reverse().map((e, i) => {
+        const ms = C.workedByDay(e, st.timezone).reduce((s, d) => s + d.ms, 0);
+        const mark = [e.edited ? 'Edited by a manager' : '', e.flags.includes('forgotten') ? 'Clock-out missing?' : '', e.flags.includes('double_open') ? 'Two open entries' : ''].filter(Boolean).join('. ');
+        return `<tr><td>${day(C.localDate(e.clock_in, st.timezone))}${mark ? `<div style="font-size:12px;color:var(--muted)">${mark}</div>` : ''}</td><td>${time(e.clock_in)}</td><td>${e.clock_out ? time(e.clock_out) : 'Now'}</td>
+          <td>${e.breaks.map((b) => `${time(b.start)} to ${b.end ? time(b.end) : 'now'}`).join('<br>') || 'None'}</td><td class="num">${C.formatHours(ms)}</td>
+          <td>${st.canEdit && e.employee_uid !== st.meUid ? `<button class="rowbtn quiet" onclick="openEdit(${entries.length - 1 - i})">Change</button>` : ''}</td></tr>`;
+      }).join('') || '<tr><td colspan="6" style="color:var(--muted)">No hours this week</td></tr>';
     }
 
-    function fmtTime(s) { try { return new Date(String(s).replace(' ','T')).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}); } catch { return s; } }
-
-    async function punchSelf() {
-      const r = await window.api.timeclockPunch();
-      if (!r.success) { showToast(r.error || 'Failed', 'error'); return; }
-      showToast(`Clocked ${r.action === 'in' ? 'in' : 'out'}`, 'success');
-      load();
-    }
-
-    async function punchOther(uid) {
-      let r = await window.api.timeclockPunch(uid, undefined);
-      let attempts = 0;
-      while (r && !r.success && (r.needsOverride || /invalid manager pin/i.test(r.error||'')) && attempts < 3) {
-        const pin = await promptOv();
+    const done = { in: 'clocked in', out: 'clocked out', break_start: 'on break', break_end: 'back from break' };
+    async function self(fn) {
+      let r = await window.api[fn]();
+      while (r && r.needsPin) {
+        const pin = await askPin('Your PIN', r.error === 'Enter your PIN' ? 'Enter your PIN to use the clock.' : r.error);
         if (pin == null) return;
-        r = await window.api.timeclockPunch(uid, pin); attempts++;
+        r = await window.api[fn](undefined, undefined, pin);
       }
       if (!r.success) { showToast(r.error || 'Failed', 'error'); return; }
-      showToast(`${r.employee} clocked ${r.action === 'in' ? 'in' : 'out'}`, 'success');
-      load();
+      showToast(`You are ${done[r.action]}`, 'success'); load();
+    }
+    async function other(fn, uid) {
+      let r = await window.api[fn](uid), tries = 0;
+      while (r && !r.success && (r.needsOverride || /invalid manager pin/i.test(r.error || '')) && tries++ < 3) {
+        const pin = await askPin('Manager Authorization', 'A manager PIN is required to clock another employee.');
+        if (pin == null) return;
+        r = await window.api[fn](uid, pin);
+      }
+      if (!r.success) { showToast(r.error || 'Failed', 'error'); return; }
+      showToast(`${r.employee} is ${done[r.action]}`, 'success'); load();
     }
 
-    
-    let _ovResolve = null;
-    function promptOv() { return new Promise(res => { _ovResolve = res; document.getElementById('ovPin').value=''; openModal('ovModal'); setTimeout(()=>document.getElementById('ovPin').focus(),60); }); }
-    function ovResolve(v) { closeModal('ovModal'); const r=_ovResolve; _ovResolve=null; if(r) r(v); }
-    function ovSubmit() { const p=document.getElementById('ovPin').value.trim(); if(!p) return; ovResolve(p); }
-    document.getElementById('ovPin').addEventListener('keydown', e => { if(e.key==='Enter') ovSubmit(); });
+    let _ov = null;
+    function askPin(title, text) { return new Promise((res) => { _ov = res; document.getElementById('ovTitle').textContent = title; document.getElementById('ovText').textContent = text; document.getElementById('ovPin').value = ''; openModal('ovModal'); setTimeout(() => document.getElementById('ovPin').focus(), 60); }); }
+    function ovResolve(v) { closeModal('ovModal'); const r = _ov; _ov = null; if (r) r(v); }
+    function ovSubmit() { const p = document.getElementById('ovPin').value.trim(); if (p) ovResolve(p); }
+    document.getElementById('ovPin').addEventListener('keydown', (e) => { if (e.key === 'Enter') ovSubmit(); });
+
+    const $ = (id) => document.getElementById(id);
+    function openEdit(i) {
+      editing = i == null ? null : entries[i];
+      const today = C.localDate(Date.now(), st.timezone), b = editing && editing.breaks.length === 1 ? editing.breaks[0] : null;
+      $('edTitle').textContent = editing ? `Change entry for ${editing.employee_name || ''}` : 'Add entry';
+      $('edWhoRow').style.display = editing ? 'none' : ''; $('edWho').innerHTML = st.employees.filter((e) => e.uid !== st.meUid).map((e) => `<option value="${esc(e.uid)}">${esc(e.name)}</option>`).join('');
+      if (!editing && $('who').value !== st.meUid) $('edWho').value = $('who').value;
+      $('edInDate').value = editing ? C.localDate(editing.clock_in, st.timezone) : today; $('edInTime').value = editing ? C.localTime(editing.clock_in, st.timezone) : '';
+      $('edOutDate').value = editing && editing.clock_out ? C.localDate(editing.clock_out, st.timezone) : $('edInDate').value; $('edOutTime').value = editing && editing.clock_out ? C.localTime(editing.clock_out, st.timezone) : '';
+      $('edBreakStart').value = b ? C.localTime(b.start, st.timezone) : ''; $('edBreakEnd').value = b && b.end ? C.localTime(b.end, st.timezone) : '';
+      const many = !!editing && editing.breaks.length > 1;
+      $('edBreakStart').disabled = $('edBreakEnd').disabled = many; $('edBreakNote').textContent = many ? `This entry has ${editing.breaks.length} breaks. They stay as they are; change them in the Manager Portal.` : '';
+      $('edReason').value = ''; $('edError').style.display = 'none'; $('edDelete').style.display = editing ? '' : 'none';
+      openModal('editModal');
+    }
+    async function saveEdit(remove) {
+      const fail = (m) => { $('edError').textContent = m; $('edError').style.display = 'block'; };
+      const x = { uid: editing ? editing.uid : undefined, employee_uid: editing ? undefined : $('edWho').value, reason: $('edReason').value, delete: remove };
+      if (!remove) {
+        if (!$('edInDate').value || !$('edInTime').value) return fail('Enter when the shift started.');
+        x.clock_in = instant($('edInDate').value, $('edInTime').value);
+        x.clock_out = $('edOutTime').value ? instant($('edOutDate').value || $('edInDate').value, $('edOutTime').value) : null;
+        if (!$('edBreakStart').disabled) {
+          if ($('edBreakStart').value && !$('edBreakEnd').value) return fail('Enter when the break ended.');
+          const at = (t) => { let v = instant($('edInDate').value, t); if (Date.parse(v) < Date.parse(x.clock_in)) v = instant(C.addDays($('edInDate').value, 1), t); return v; };
+          x.breaks = $('edBreakStart').value ? [{ start: at($('edBreakStart').value), end: at($('edBreakEnd').value) }] : [];
+        }
+      }
+      const r = await window.api.timeclockEdit(x);
+      if (!r.success) return fail(r.error);
+      closeModal('editModal'); showToast(remove ? 'Entry removed' : 'Entry saved', 'success'); load();
+    }
   </script>
 </body>
 </html>

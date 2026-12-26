@@ -296,7 +296,11 @@ contextBridge.exposeInMainWorld('api', {
 
   
   timeclockStatus: () => ipcRenderer.invoke('timeclock:status'),
-  timeclockPunch: (employeeUid?: string, override?: string) => ipcRenderer.invoke('timeclock:punch', employeeUid, override),
+  timeclockPunch: (employeeUid?: string, override?: string, pin?: string) => ipcRenderer.invoke('timeclock:punch', employeeUid, override, pin),
+  timeclockBreak: (employeeUid?: string, override?: string, pin?: string) => ipcRenderer.invoke('timeclock:break', employeeUid, override, pin),
+  timeclockQuick: (userId: number, pin: string, action?: string) => ipcRenderer.invoke('timeclock:quick', userId, pin, action),
+  timeclockEntries: (from: string, to: string, employeeUid?: string) => ipcRenderer.invoke('timeclock:entries', from, to, employeeUid),
+  timeclockEdit: (edit: object, override?: string) => ipcRenderer.invoke('timeclock:edit', edit, override),
 
   
   storefrontQueue: () => ipcRenderer.invoke('storefront:queue'),

@@ -95,11 +95,24 @@ function render() {
   if (curTab === 'orders') return renderOrders();
   if (curTab === 'rebates') return renderRebates();
   if (curTab === 'staff') return renderStaff();
+  if (teamHandle) { teamHandle.unmount(); teamHandle = null; }
+  if (curTab === 'team') return renderTeam();
   if (curTab === 'timesheets') return renderTimesheet();
   if (curTab === 'customization') return renderCustomization();
 }
 
 
+let teamHandle = null;
+function renderTeam() {
+  view.innerHTML = '<div></div>';
+  teamHandle = RackdTeamPanel.mount(view.firstChild, {
+    rpc: panelRpc, toast,
+    staffApp: async (action, args) => { const r = await window.portal.staffApp(action, args); if (!r.success) throw new Error(r.error || 'Failed'); return r.data; },
+  });
+}
+
+const TS_ERRORS = { reason_required: 'Give a reason for the change', forbidden: 'You do not have permission to change time entries', cannot_edit_own_time: 'Someone else has to change your own time', out_before_in: 'Clock-out has to be after clock-in', in_the_future: 'That time is in the future', overlaps_entry: 'This overlaps another shift', location_required: 'Choose a store first' };
+const tsError = (e) => TS_ERRORS[e] || e || 'Failed';
 let tsPunches = []; 
 async function renderTimesheet() {
   view.innerHTML = '<div class="spin">Loading timesheet…</div>';
@@ -159,6 +172,7 @@ async function openTimesheetAdd() {
   sel.innerHTML = '<option>Loading…</option>';
   document.getElementById('tsAddIn').value = '';
   document.getElementById('tsAddOut').value = '';
+  document.getElementById('tsAddReason').value = '';
   document.getElementById('tsAddModal').style.display = 'flex';
   const r = await window.portal.staff();
   const staff = (r.success ? r.staff || [] : []).filter((s) => s.is_active);
@@ -175,13 +189,15 @@ document.getElementById('tsAddSave')?.addEventListener('click', async () => {
   const outVal = document.getElementById('tsAddOut').value;
   if (!uid) return toast('Pick an employee', true);
   if (!inVal) return toast('Clock-in time is required', true);
+  const reason = document.getElementById('tsAddReason').value.trim();
+  if (reason.length < 3) return toast('Give a reason for the change', true);
   btn.disabled = true; btn.textContent = 'Adding…';
   const r = await window.portal.addTimeClock({
-    employee_uid: uid, employee_name: name,
+    employee_uid: uid, employee_name: name, reason,
     clock_in: new Date(inVal).toISOString(), clock_out: outVal ? new Date(outVal).toISOString() : null,
   });
   btn.disabled = false; btn.textContent = 'Add shift';
-  if (!r.success) return toast(r.error || 'Failed', true);
+  if (!r.success) return toast(tsError(r.error), true);
   document.getElementById('tsAddModal').style.display = 'none';
   toast('Shift added — applies on the register’s next sync');
   render();
@@ -198,7 +214,9 @@ function isoToLocalInput(iso) {
 function openTimesheetAdjust(employeeUid, name) {
   document.getElementById('tsTitle').textContent = `Adjust punches — ${name}`;
   const rows = tsPunches.filter((p) => p.employee_uid === employeeUid).sort((a, b) => new Date(b.clock_in) - new Date(a.clock_in));
-  const wrap = document.getElementById('tsRows');
+  const wrap = document.getElementById('tsRows'), reasonBox = document.getElementById('tsReason');
+  reasonBox.value = '';
+  const reason = () => { const v = reasonBox.value.trim(); if (v.length >= 3) return v; reasonBox.focus(); toast('Give a reason for the change', true); return null; };
   wrap.innerHTML = rows.length ? rows.map((p) => `
     <div class="card" style="padding:12px;margin-bottom:10px">
       <div class="row">
@@ -215,19 +233,23 @@ function openTimesheetAdjust(employeeUid, name) {
     const inVal = wrap.querySelector(`[data-in="${uid}"]`).value;
     const outVal = wrap.querySelector(`[data-out="${uid}"]`).value;
     if (!inVal) return toast('Clock-in time is required', true);
+    const why = reason();
+    if (!why) return;
     btn.disabled = true; btn.textContent = 'Saving…';
-    const r = await window.portal.adjustTimeClock({ uid, clock_in: new Date(inVal).toISOString(), clock_out: outVal ? new Date(outVal).toISOString() : null });
+    const r = await window.portal.adjustTimeClock({ uid, reason: why, clock_in: new Date(inVal).toISOString(), clock_out: outVal ? new Date(outVal).toISOString() : null });
     btn.disabled = false; btn.textContent = 'Save';
-    if (!r.success) return toast(r.error || 'Failed', true);
+    if (!r.success) return toast(tsError(r.error), true);
     toast('Punch updated — applies on the register’s next sync');
     render();
   }));
   wrap.querySelectorAll('[data-delete-punch]').forEach((btn) => btn.addEventListener('click', async () => {
+    const why = reason();
+    if (!why) return;
     if (!confirm('Delete this shift entirely? This removes it from hours and tip-pool calculations. This cannot be undone from here.')) return;
     const uid = btn.dataset.deletePunch;
     btn.disabled = true; btn.textContent = 'Deleting…';
-    const r = await window.portal.deleteTimeClock({ uid });
-    if (!r.success) { btn.disabled = false; btn.textContent = 'Delete shift'; return toast(r.error || 'Failed', true); }
+    const r = await window.portal.deleteTimeClock({ uid, reason: why });
+    if (!r.success) { btn.disabled = false; btn.textContent = 'Delete shift'; return toast(tsError(r.error), true); }
     toast('Shift deleted — applies on the register’s next sync');
     document.getElementById('tsModal').style.display = 'none';
     render();
