@@ -12,10 +12,21 @@ const APPS = {
 const args = process.argv.slice(2);
 const production = args.includes('--production');
 const appKey = args.find((a) => !a.startsWith('--')) || 'pos';
-const app = APPS[appKey];
-if (!app) { console.error(`Unknown app '${appKey}'. Use one of: ${Object.keys(APPS).join(', ')}`); process.exit(1); }
-
 const root = path.resolve(__dirname, '..');
+// Builds Rackd POS Preview from this folder and sends it to installed previews. No register is touched.
+function shipPreview() {
+  run('node', [path.join('scripts', 'build-desktop.js'), '.', 'preview']);
+  run('node', [path.join('scripts', 'publish-update.js'), 'staging', 'pos-preview', 'release-preview']);
+  console.log('\n✅ Rackd POS Preview is updated. Close it and open it again to see this build.');
+}
+if (appKey === 'preview') {
+  run('npm', ['run', 'build:main']);
+  shipPreview();
+  process.exit(0);
+}
+const app = APPS[appKey];
+if (!app) { console.error(`Unknown app '${appKey}'. Use one of: ${Object.keys(APPS).join(', ')}, preview`); process.exit(1); }
+
 const channel = production ? 'production' : 'staging';
 function run(cmd, a, cwd = root) {
   console.log(`\n$ ${cmd} ${a.join(' ')}`);
@@ -37,6 +48,7 @@ run('node', [path.join('scripts', 'build-desktop.js'), app.dir, 'prod']);
 
 
 run('node', [path.join('scripts', 'publish-update.js'), channel, app.appId, app.releaseDir]);
+if (appKey === 'pos' && !production) shipPreview();
 
 console.log(`\n✅ ${appKey} ${next} is on the '${channel}' channel.`);
 console.log(production

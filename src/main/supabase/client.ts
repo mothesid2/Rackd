@@ -1,4 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { isPreview } from '../preview';
 import { loadEnv } from './env';
 import { PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_ANON_KEY } from './publicConfig';
 
@@ -9,6 +10,7 @@ let client: SupabaseClient | null | undefined;
 const PLACEHOLDER = /^\s*$|your-.*-here/i;
 
 function readConfig(): { url?: string; key?: string } {
+  if (isPreview()) return {};
   loadEnv();
   
   

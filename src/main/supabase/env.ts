@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { isPreview } from '../preview';
 
 
 let loaded = false;
@@ -7,6 +8,7 @@ let loaded = false;
 export function loadEnv(): void {
   if (loaded) return;
   loaded = true;
+  if (isPreview()) return; // no keys of any kind
 
   const candidates = [
     path.resolve(process.cwd(), '.env'),

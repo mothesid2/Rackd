@@ -1,6 +1,7 @@
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import { getDb } from './db/schema';
+import { isPreview } from './preview';
 import { PUBLIC_SUPABASE_URL } from './supabase/publicConfig';
 import { isIdleLocked } from './daySession';
 import { getCurrentSession } from './ipc/auth';
@@ -8,9 +9,10 @@ import { getCurrentSession } from './ipc/auth';
 
 const BUCKET = 'app-updates';
 
-const APP = 'pos';
+const APP = isPreview() ? 'pos-preview' : 'pos';
 
 function channel(): 'production' | 'staging' {
+  if (isPreview()) return 'staging';
   try {
     const row = getDb().prepare("SELECT value FROM settings WHERE key = 'update_channel'").get() as { value: string } | undefined;
     return row?.value === 'staging' ? 'staging' : 'production';
@@ -50,6 +52,7 @@ export function startUpdater(): void {
 
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
+  if (isPreview()) autoUpdater.allowDowngrade = true; // show whatever was sent last, also an older version
   try { autoUpdater.setFeedURL({ provider: 'generic', url: feedUrl() }); } catch {  }
 
   

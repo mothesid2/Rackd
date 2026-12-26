@@ -3,12 +3,13 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import type Database from 'better-sqlite3';
+import { isPreview } from './preview';
 
 
 const MAX_LINES = 500;
 
 function fixedDiagnosticsDir(): string | null {
-  if (process.platform !== 'win32') return null;
+  if (process.platform !== 'win32' || isPreview()) return null; // that folder belongs to the real register
   const base = process.env.PROGRAMDATA || 'C:\\ProgramData';
   return path.join(base, 'Rackd');
 }

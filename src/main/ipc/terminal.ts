@@ -2,6 +2,7 @@ import { ipcMain, app } from 'electron';
 import os from 'os';
 import path from 'path';
 import fs from 'fs';
+import { isPreview } from '../preview';
 import { getDb } from '../db/schema';
 import { assertWritable } from '../supabase/licenseCheck';
 import { getTerminal } from '../services/cardTerminal';
@@ -16,7 +17,7 @@ function loadTerminal() {
   const get = (key: string) =>
     (db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined)?.value ?? '';
 
-  const type = get('terminal_type') || 'mock';
+  const type = isPreview() ? 'mock' : get('terminal_type') || 'mock';
   const ip   = get('terminal_ip');
   const port = parseInt(get('terminal_port') || '5000', 10);
   const transport = get('terminal_transport') || 'tcp';

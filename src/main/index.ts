@@ -1,4 +1,6 @@
+import { attachPreviewBadge } from './preview'; // first: a preview must have its own folder before anything opens the database
 import { app, ipcMain, dialog, globalShortcut } from 'electron';
+import { seedPreview } from './previewData';
 import { createMainWindow, navigateTo, getMainWindow } from './windows/main';
 import { createCustomerDisplayWindow, updateCustomerDisplay, getCustomerDisplayWindow } from './windows/customerDisplay';
 import { getDb } from './db/schema';
@@ -67,6 +69,7 @@ app.whenReady().then(() => {
 
   
   const db = getDb();
+  seedPreview(db);
 
   
   
@@ -97,6 +100,7 @@ app.whenReady().then(() => {
   
   const win = createMainWindow(bootPage);
   attachDemoBadge(win); 
+  attachPreviewBadge(win);
 
   
   createCustomerDisplayWindow();
